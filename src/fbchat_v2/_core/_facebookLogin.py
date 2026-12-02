@@ -19,13 +19,16 @@ Author: @m008v (MinhHuyDev)
 """
 
 import os
-import asyncio
 import json
 import pyotp
 import string
 import random
 import re
-import requests
+from collections.abc import Callable
+
+import httpx
+
+from fbchat_v2._core._http import post_async, post_blocking
 
 FB_AUTH_URL = "https://b-graph.facebook.com/auth/login"
 REQUEST_TIMEOUT = 20
@@ -127,22 +130,6 @@ def _build_cookie_export(session_cookies):
     return exported
 
 
-def _build_proxy(proxies):
-    if not proxies:
-        return None
-    value = str(proxies).strip()
-    return value if "://" in value else f"http://{value}"
-
-
-def _requests_proxy_config(proxies):
-    proxy = _build_proxy(proxies)
-    return {"http": proxy, "https": proxy} if proxy else None
-
-
-def _compact_response_text(text, limit=800):
-    return " ".join(str(text or "").split())[:limit]
-
-
 def _extract_error_payload(payload, fallback_message, *, status_code=None):
     if isinstance(payload, dict):
         error = payload.get("error")
@@ -168,43 +155,57 @@ def _extract_error_payload(payload, fallback_message, *, status_code=None):
     }
 
 
-def _post_json(url, data, headers, proxies):
-    try:
-        response = requests.post(
-            url,
-            data=data,
-            headers=headers,
-            proxies=_requests_proxy_config(proxies),
-            timeout=REQUEST_TIMEOUT,
-        )
-    except requests.RequestException as err:
-        return {"error": {"error_user_msg": f"Network error: {err}", "code": -1}}
-
+def _parse_login_response(response: httpx.Response) -> dict:
     try:
         payload = response.json()
     except ValueError:
         payload = None
 
-    status_code = getattr(response, "status_code", 200)
-    response_text = getattr(response, "text", "")
+    status_code = response.status_code
     if status_code >= 400:
-        fallback = f"HTTP {status_code}: " f"{_compact_response_text(response_text)}"
-        return _extract_error_payload(payload, fallback, status_code=status_code)
-    if payload is None:
+        return _extract_error_payload(
+            payload, f"HTTP {status_code}", status_code=status_code
+        )
+    if not isinstance(payload, dict):
         return {
             "error": {
-                "error_user_msg": (
-                    "Facebook trả response không phải JSON: "
-                    f"{_compact_response_text(response_text)}"
-                ),
+                "error_user_msg": "Facebook trả response không phải JSON object.",
                 "code": -1,
             }
         }
     return payload
 
 
+def _login_request(url, data, headers, proxies) -> dict:
+    return {
+        "url": url,
+        "data": data,
+        "headers": headers,
+        "proxies": proxies or None,
+        "timeout": REQUEST_TIMEOUT,
+    }
+
+
+def _post_json(url, data, headers, proxies):
+    try:
+        return _parse_login_response(
+            post_blocking(_login_request(url, data, headers, proxies))
+        )
+    except httpx.RequestError as err:
+        return {
+            "error": {"error_user_msg": f"Lỗi mạng ({type(err).__name__}).", "code": -1}
+        }
+
+
 async def _post_json_async(url, data, headers, proxies):
-    return await asyncio.to_thread(_post_json, url, data, headers, proxies)
+    try:
+        return _parse_login_response(
+            await post_async(_login_request(url, data, headers, proxies))
+        )
+    except httpx.RequestError as err:
+        return {
+            "error": {"error_user_msg": f"Lỗi mạng ({type(err).__name__}).", "code": -1}
+        }
 
 
 def _error_result(title, description, *, error_code=-1, error_subcode=None):
@@ -239,18 +240,10 @@ def _get_token_2fa_local(key2Fa):
         if not token or is_direct:
             return token
         return pyotp.TOTP(normalized_secret).now()
-    except (ValueError, TypeError) as exc:
-        try:
-            twofa_requests = requests.get(
-                "https://2fa.live/tok/" + normalized_secret, timeout=10
-            )
-            return (
-                twofa_requests.get("token", "")
-                if twofa_requests.status_code == 200
-                else ""
-            )
-        except (ValueError, TypeError):
-            raise ValueError("2FA key không hợp lệ.") from exc
+    except (ValueError, TypeError):
+        raise ValueError(
+            "Seed TOTP không hợp lệ. Hãy nhập mã OTP từ ứng dụng 2FA."
+        ) from None
 
 
 async def GetToken2FA(key2Fa):
@@ -348,6 +341,8 @@ class loginFacebook:
                 error_data = json.loads(error_data)
             except ValueError:
                 error_data = {}
+        if not isinstance(error_data, dict):
+            return "", ""
         user_id = str(
             error_data.get("uid")
             or error_data.get("userid")
@@ -468,8 +463,8 @@ class loginFacebook:
             pass2Fa, 1, _build_cookie_export(pass2Fa.get("session_cookies"))
         )
 
-    async def main(self):
-        """Async version của main() — toàn bộ flow login chạy non-blocking."""
+    async def main(self, *, otp_prompt: Callable[[], str] | None = None):
+        """Đăng nhập async, có thể hỏi mã OTP khi nhận challenge hợp lệ."""
         data_form = self._base_form(self.passwordFacebook, "password", 1)
         dataJson = await self._login_async(data_form)
         error = dataJson.get("error")
@@ -482,8 +477,12 @@ class loginFacebook:
         if error_subcode not in TWO_FACTOR_SUBCODES:
             return jsonResults(dataJson, 0)
 
+        user_id, first_factor = self._extract_two_factor_metadata(error)
+        two_factor_input = self.twoTokenAccess
+        if not two_factor_input and otp_prompt is not None and user_id and first_factor:
+            two_factor_input = otp_prompt()
         try:
-            token_2fa = await GetToken2FA(self.twoTokenAccess)
+            token_2fa = await GetToken2FA(two_factor_input)
         except ValueError as err:
             return _error_result("Invalid 2FA key", str(err), error_code=-2)
 
@@ -495,7 +494,6 @@ class loginFacebook:
                 error_subcode=error_subcode,
             )
 
-        user_id, first_factor = self._extract_two_factor_metadata(error)
         if not user_id or not first_factor:
             return _error_result(
                 "Missing 2FA metadata",
@@ -521,10 +519,10 @@ class loginFacebook:
                 )
         if pass2Fa.get("error") is not None:
             is_direct_otp = DIRECT_OTP_RE.fullmatch(
-                str(self.twoTokenAccess or "").replace(" ", "").strip()
+                str(two_factor_input or "").replace(" ", "").strip()
             )
             if not is_direct_otp:
-                retry_token = await GetToken2FA(self.twoTokenAccess)
+                retry_token = await GetToken2FA(two_factor_input)
                 if retry_token and retry_token != token_2fa:
                     retry_response = await self._run_two_factor_async(
                         retry_token,

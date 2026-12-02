@@ -88,6 +88,7 @@ def _build_form(dataFB: dict[str, Any]) -> dict[str, Any]:
 
 def _request_args(dataFB: dict[str, Any]) -> dict[str, Any]:
     args = mainRequests(_URL, _build_form(dataFB), dataFB["cookieFacebook"])
+    args["_read_only"] = True  # GraphQL batch này chỉ đọc danh sách thread.
     args["timeout"] = GRAPHQLBATCH_TIMEOUT
     return args
 

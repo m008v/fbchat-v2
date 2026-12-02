@@ -7,12 +7,12 @@
 [![Status](https://img.shields.io/badge/status-active-22c55e)](https://github.com/m008v/fbchat-v2)
 [![PyPI](https://img.shields.io/pypi/v/fbchat-v2?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/fbchat-v2/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-2.3.5-blue)](https://github.com/m008v/fbchat-v2/releases)
+[![Source](https://img.shields.io/badge/source-2.3.6-blue)](https://github.com/m008v/fbchat-v2/tree/main)
 [![Issues](https://img.shields.io/github/issues/m008v/fbchat-v2?color=orange)](https://github.com/m008v/fbchat-v2/issues)
 [![License](https://img.shields.io/badge/license-See%20LICENSE-lightgrey)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-MinhHuyDev-26A5E4?logo=telegram&logoColor=white)](https://t.me/MinhHuyDev)
 
-[🇻🇳 Tiếng Việt](README.md) · [📖 Documentation](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md) · [📦 PyPI](https://pypi.org/project/fbchat-v2/) · [ 📊 Flowchart](FLOWCHART.md) · [🐛 Report bugs](https://github.com/m008v/fbchat-v2/issues)
+[🇻🇳 Tiếng Việt](README.md) · [📖 Bilingual documentation](https://m008v.github.io/fbchat-v2/) · [📦 PyPI](https://pypi.org/project/fbchat-v2/) · [ 📊 Flowchart](FLOWCHART.md) · [🐛 Report bugs](https://github.com/m008v/fbchat-v2/issues)
 
 </div>
 
@@ -20,7 +20,7 @@
 
 
 > [!IMPORTANT]
-> Version 2.3.5 uses `async/await`. If you're upgrading from an older version, update your function calls using the examples below. To keep using the synchronous API, use [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
+> The `main` branch (`2.3.6`) uses `async/await`. If you're upgrading from an older version, update your function calls using the examples below. To keep using the synchronous API, use [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
 
 > [!WARNING]
 > This is not an official Facebook product. For the official chatbot API, see [Messenger Platform](https://developers.facebook.com/docs/messenger-platform/). `fbchat-v2` uses personal Facebook accounts and session cookies, which carries risks for your session credentials and account. Consider those risks before using it.
@@ -36,7 +36,7 @@ I'm MinhHuyDev (`m008v`), the author and maintainer of this project.
 Version 2.3.4 adds MQTT/E2EE reconnect support: network retries, separate
 authentication failures, and connection-state callbacks.
 See the [configuration guide](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại).
-E2EE requires the 2.3.5 bridge; the wrapper rejects older binaries without the reconnect contract.
+To run E2EE on `main`, build the `2.3.6` Go bridge from the same source.
 
 Thanks to everyone who has shared ideas and reported bugs. This is an unofficial API, so features can break when Facebook changes. If you run into a problem, open an issue on [GitHub](https://github.com/m008v/fbchat-v2/issues) with reproduction steps and redacted logs, or reach me on [Telegram](https://t.me/MinhHuyDev).
 
@@ -198,20 +198,24 @@ Main Python dependencies in `pyproject.toml`:
 
 ```toml
 dependencies = [
-    "httpx>=0.27.0",
+    "httpx[http2]>=0.27.0",
+    "h2>=4.4.1",
     "paho-mqtt>=1.6.1",
     "pyotp>=2.9.0",
-    "requests>=2.32.0",
 ]
 ```
 
-`httpx` handles HTTP for sessions and async features. Credential login and compatibility upload still use `requests` in blocking code.
+`httpx` handles sessions, login, and uploads. See how to set up
+[`AccountTransport` and encrypted session storage](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md#chạy-bot-dài-hạn)
+when running from source.
 
 ---
 
 ## 📦 Installation
 
-> These steps install the project from source. The virtual environment in step 2 is optional; step 5 is required for the `src/main.py` sample bot or any E2EE usage.
+If your installed release provides the `fbchat` command, run `fbchat bridge install` to install its matching Go bridge. The quickstart covers creating a starter bot, signing in with 2FA, and running it with Compose. [E2EE quickstart](docs/getting-started/quickstart.md#khởi-động-e2ee-với-fbchat)
+
+The steps below cover a source installation. The virtual environment in step 2 is optional.
 
 ### 1. Clone the source
 
@@ -261,7 +265,7 @@ python scripts/verify_distribution.py
 
 You do not need `PYTHONPATH=src`, and imports must not use a `src.` prefix.
 
-### 5. Build the E2EE bridge - required for the sample bot
+### 5. Build the E2EE bridge from source
 
 You can skip this step if you only use HTTP APIs or the regular MQTT listener. The `src/main.py`, `_e2ee_listening_test.py`, and `_e2ee_send_test.py` entrypoints need the Go `fbchat-bridge-e2ee` binary: if the bridge is not ready, they stop instead of falling back to Python MQTT.
 
@@ -311,9 +315,9 @@ The first build may take a few minutes and about 300 MB of Go module cache. Afte
 ```bash
 cd ..
 # Windows
-python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.3.5
+python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.3.6
 # Linux/macOS
-python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.3.5
+python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.3.6
 ```
 
 If the binary is not in the default location, set the environment variable:
@@ -329,7 +333,7 @@ More details: [`bridge-e2ee/README.md`](bridge-e2ee/README.md).
 
 ### 6. Configure cookies
 
-Copy [`src/config.example.json`](src/config.example.json) to `src/config.json`, then paste your Facebook session cookie into the `cookies` field. See the [Configuration](#️-configuration) section for details.
+Copy [`src/config.example.json`](src/config.example.json) to `src/config.json` to configure commands and admins. Supply the session cookie through the `FB_COOKIES` environment secret. To keep the session across restarts, configure [encrypted session storage](docs/getting-started/quickstart.md#chạy-bot-dài-hạn).
 
 ### 7. Smoke test
 
@@ -359,7 +363,6 @@ Example:
 {
   "botName": "fbchat-v2 demo bot",
   "prefix": "/",
-  "cookies": "c_user=...; xs=...; fr=...; datr=...;",
   "admins": [
     "1000xxxxxxxxxx"
   ],
@@ -380,9 +383,8 @@ Example:
 | `version` | No | Config metadata, currently unused by the sample bot |
 
 `src/config.json` is gitignored, and the sample bot restricts it to mode `0600`
-on POSIX or a current-user/SYSTEM ACL on Windows. Do not store real cookies in
-`config.example.json`, and only enable the two logging options while debugging
-in a controlled environment.
+on POSIX or a current-user/SYSTEM ACL on Windows. Enable the logging options
+only when debugging in a controlled environment.
 
 ---
 
@@ -449,6 +451,9 @@ if result.get("error"):
 `threadID` can be a single ID or a list of IDs when `typeChat="user"`. When sending an attachment, `typeAttachment` and `attachmentID` must be passed together.
 
 ### Reuse HTTP connections
+
+`AccountTransport` manages connections and proxy settings for one account.
+Use the example below if your application owns its HTTP client.
 
 ```python
 import asyncio
@@ -572,11 +577,16 @@ Main events:
 
 ## 🤖 Sample Bot
 
+`MessengerBot` manages sessions, listeners, and sends. `BotManager` runs
+multiple accounts with separate session storage and fixed proxies. The
+`webhook` extra includes `/healthz`, `/metrics`, and a signed reply example.
+[Operations guide](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/operations.md)
+
 [`src/main.py`](src/main.py) brings these pieces together in an async bot:
 
-1. Read config with `FileSessionStorage`.
-2. Call `await dataGetHome(...)` and validate required fields.
-3. Open one shared `httpx.AsyncClient` for HTTP commands.
+1. Read the bot settings and choose the cookie source from the environment or encrypted session storage.
+2. Open `AccountTransport` to share one HTTP client for the life of the bot.
+3. Call `await dataGetHome(...)` and validate required fields.
 4. Start `listeningE2EEEvent.connect_mqtt()` as a task.
 5. Move bridge callbacks into a thread-safe `asyncio.Queue`.
 6. Parse commands and ignore messages sent by the bot itself.
@@ -622,7 +632,7 @@ ruff check src tests scripts
 black --check src tests scripts
 mypy
 python -m build --wheel
-python scripts/verify_distribution.py dist/fbchat_v2-2.3.5-py3-none-any.whl
+python scripts/verify_distribution.py dist/fbchat_v2-2.3.6-py3-none-any.whl
 git diff --check
 ```
 

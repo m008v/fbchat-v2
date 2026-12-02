@@ -3,12 +3,27 @@
 from __future__ import annotations
 
 from ._core import __version__
+from ._core._metrics import (
+    BotMetrics,
+    MetricUpdate,
+    MetricsSnapshot,
+    prometheus_metrics,
+)
 from ._core._session import dataGetHome
-from ._core._storage import EnvSessionStorage, FileSessionStorage
+from ._core._storage import (
+    EncryptedFileSessionStorage,
+    EnvSessionStorage,
+    FileSessionStorage,
+    RedisSessionStorage,
+    SessionStorageError,
+)
+from ._core._traffic import SendRateLimit, TransportError
+from ._core._transport import AccountTransport
 from ._messaging import _changeTheme as changeTheme
 from ._messaging import _createNotes as createNotes
 from ._messaging import _editMessage as editMessage
 from ._messaging._bridge_actions import BridgeActions
+from ._messaging._bot import BotError, BotManager, BotMessage, MessengerBot
 from ._messaging._listening import listeningEvent
 from ._messaging._listening_e2ee import listeningE2EEEvent
 from ._messaging._reconnect import ConnectionFailure, ReconnectPolicy
@@ -24,8 +39,22 @@ __all__ = [
     "__author__",
     "__license__",
     "dataGetHome",
+    "MessengerBot",
+    "BotManager",
+    "BotMessage",
+    "BotError",
+    "BotMetrics",
+    "MetricUpdate",
+    "MetricsSnapshot",
+    "prometheus_metrics",
     "EnvSessionStorage",
     "FileSessionStorage",
+    "EncryptedFileSessionStorage",
+    "RedisSessionStorage",
+    "SessionStorageError",
+    "AccountTransport",
+    "SendRateLimit",
+    "TransportError",
     "listeningEvent",
     "listeningE2EEEvent",
     "ReconnectPolicy",

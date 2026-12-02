@@ -220,7 +220,7 @@ The transport:
 
 - Copies kwargs before normalization.
 - Extracts `url`, `verify`, and `timeout`.
-- Removes the old `requests`-style `proxies` key.
+- Passes `proxy` or the legacy `proxies` mapping to HTTPX when it creates the client.
 - Creates and closes a temporary client when none is supplied.
 - Never disables TLS implicitly.
 
@@ -293,7 +293,7 @@ login = loginFacebook(
 result = await login.main()
 ```
 
-`main()` runs `main_blocking()` on a worker thread. The underlying FB4A login flow still uses legacy forms and `requests`.
+`main()` submits the FB4A form through async HTTPX. Sync callers can use `main_blocking()`.
 
 ### Two-factor authentication
 
@@ -313,7 +313,10 @@ $env:FBCHAT_API_KEY = "<override>"
 $env:FBCHAT_APP_ACCESS_TOKEN = "<override>"
 ```
 
-Keep override values out of source code. `proxies` is used only by the legacy login path; async features use their `httpx.AsyncClient` proxy configuration.
+Keep override values in the runtime environment. `loginFacebook(proxies=...)`
+accepts a fixed proxy or a mapping by scheme. For APIs that use a cookie session,
+set the proxy on [`AccountTransport`](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md#chạy-bot-dài-hạn)
+or your own HTTP client.
 
 ### Checkpoint failures
 
@@ -346,7 +349,7 @@ flowchart TD
 ## 📏 Development rules
 
 - New public I/O APIs are async-first.
-- Async HTTP uses `httpx.AsyncClient`; do not add new thread-wrapped `requests` code without a protocol-specific reason.
+- Use `httpx.AsyncClient` for async network I/O.
 - Accept `client=` when callers can benefit from connection-pool reuse.
 - Use finite timeouts and call `raise_for_status()`.
 - Separate request building, transport, and parsing for unit tests.

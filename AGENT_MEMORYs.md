@@ -1,5 +1,17 @@
 # Agent Memories
 
+## 2026-12-03 — Đồng bộ package 2.3.6 từ bản phát hành
+
+- Đồng bộ 63 file package, README Việt/Anh, changelog và LICENSE từ sdist
+  của GitHub draft 466699039. Tag `v2.3.6` trỏ main `15d045e`. Workflow
+  Release `46936020953` đạt 21/21 job.
+- Năm digest bridge nhúng trong package khớp `SHA256SUMS`. Đồng bộ metadata
+  PEP 621, CLI `fbchat` và extras theo sdist, giữ cấu hình build package-only.
+- Cài wheel và sdist của draft vào hai môi trường riêng, kiểm dependency,
+  import và CLI `fbchat 2.3.6`. Bảy regression test, Ruff, Black, mypy,
+  compileall và Twine strict đều đạt. Wheel kiểm thử khớp 68 member của
+  wheel phát hành. Sdist cục bộ khớp payload theo allowlist package-only.
+
 ## 2026-11-18 — Đồng bộ source phát hành 2.3.5
 
 - **Mục tiêu:** cập nhật nhánh pypi từ release v2.3.5 đã xác minh, rồi public

@@ -47,6 +47,7 @@ import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from fbchat_v2._core._traffic import TransportError
 from fbchat_v2._messaging._listening_e2ee import (
     BridgeError,
     DELIVERY_STATUS_UNKNOWN,
@@ -324,6 +325,16 @@ class api:
                 "payload": {
                     "error-decription": str(exc),
                     "error-code": "bridge_error",
+                },
+            }
+            return self.results
+        except TransportError as exc:
+            self.results = {
+                "error": 1,
+                "payload": {
+                    "error-decription": str(exc),
+                    "error-code": exc.reason,
+                    "retry_after": exc.retry_after,
                 },
             }
             return self.results

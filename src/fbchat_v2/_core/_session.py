@@ -20,16 +20,22 @@ Author: @m008v (MinhHuyDev)
 
 from __future__ import annotations
 
+import asyncio
 import httpx
 from typing import Any
 
+from fbchat_v2._core._http import current_account_transport
 from fbchat_v2._core._utils import (
     parse_cookie_string,
     dataSplit,
     send_get_request,
     send_get_request_async,
 )
-from fbchat_v2._core._storage import SessionStorage
+from fbchat_v2._core._storage import (
+    EncryptedFileSessionStorage,
+    RedisSessionStorage,
+    SessionStorage,
+)
 
 REQUIRED_SESSION_FIELDS: tuple[str, ...] = (
     "fb_dtsg",
@@ -151,13 +157,29 @@ def _dataGetHome_blocking(
 
 
 async def dataGetHome(
-    setCookies: str | None = None, storage: SessionStorage | None = None
+    setCookies: str | None = None,
+    storage: SessionStorage | RedisSessionStorage | None = None,
 ) -> dict[str, Any] | None:
-    """Async version của dataGetHome — dùng cho async context."""
-    setCookies = _resolve_cookies(setCookies, storage)
+    """Tạo phiên từ cookie. AccountTransport dùng chung client trong scope hiện tại."""
+    from_storage = setCookies is None and storage is not None
+    if setCookies is None:
+        if isinstance(storage, RedisSessionStorage):
+            setCookies = await storage.load()
+        elif storage is not None:
+            setCookies = await asyncio.to_thread(storage.load)
     if not setCookies:
         print("[session] Không có cookie để khởi tạo session.")
         return None
+
+    secure_storage = (
+        storage
+        if isinstance(storage, (EncryptedFileSessionStorage, RedisSessionStorage))
+        else None
+    )
+    expected_cookie = setCookies if from_storage else None
+    transport = current_account_transport()
+    if transport is not None:
+        return await transport._bootstrap(setCookies, secure_storage, expected_cookie)
 
     try:
         response = await send_get_request_async(_build_home_request(setCookies))
@@ -169,4 +191,10 @@ async def dataGetHome(
         print(f"[session] Lỗi HTTP khi lấy homepage: {err}")
         return None
 
-    return _parse_home_response(response.text, setCookies)
+    session = _parse_home_response(response.text, setCookies)
+    if session is not None and secure_storage is not None:
+        user_id = parse_cookie_string(setCookies).get("c_user")
+        if user_id != session["FacebookID"]:
+            raise ValueError("Actor ID từ Facebook không khớp cookie của tài khoản.")
+        await secure_storage.asave_session(session, expected_cookie=expected_cookie)
+    return session
