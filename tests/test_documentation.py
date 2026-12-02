@@ -60,9 +60,9 @@ def _check_links(source: Path, *, docs_only: bool = False) -> None:
 def test_documentation_has_expected_topic_pages_and_public_metadata() -> None:
     assert not (ROOT / "DOCS.md").exists()
     assert set(ROOT.joinpath("docs").rglob("*.md")) == {ROOT / p for p in PAGES}
-    assert f'Documentation = "{DOCS_WEBSITE}"' in (
-        ROOT / "pyproject.toml"
-    ).read_text(encoding="utf-8")
+    assert f'Documentation = "{DOCS_WEBSITE}"' in (ROOT / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
 
 
 @pytest.mark.parametrize("page", PAGES)
