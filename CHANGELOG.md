@@ -9,6 +9,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [2.3.6] - 2026-12-03
+
 Nguồn website song ngữ nằm trong `website/`. Workflow Pages kiểm tra nội dung
 và phát hành các file tĩnh từ nhánh `main`.
 
@@ -805,7 +807,8 @@ và phát hành các file tĩnh từ nhánh `main`.
 
 ---
 
-[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.3.3...HEAD
+[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.3.6...HEAD
+[2.3.6]: https://github.com/m008v/fbchat-v2/compare/v2.3.5...v2.3.6
 [2.3.3]: https://github.com/m008v/fbchat-v2/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/m008v/fbchat-v2/releases/tag/v2.3.2
 [2.3.1]: https://github.com/m008v/fbchat-v2/releases/tag/v2.3.1

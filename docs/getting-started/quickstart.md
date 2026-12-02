@@ -14,8 +14,8 @@ Trong trang này:
 - [Session storage](#session-storage)
 - [Chạy bot dài hạn](#chạy-bot-dài-hạn)
 
-Dùng Python 3.10 trở lên. Các ví dụ CLI, transport và webhook dùng checkout
-hiện tại của repository.
+Dùng Python 3.10 trở lên. Các lệnh cài từ PyPI dùng `fbchat-v2` 2.3.6.
+Các lệnh Docker Compose chạy từ checkout của cùng phiên bản.
 Đây là API Facebook không chính thức; endpoint, token HTML, GraphQL `doc_id`,
 payload MQTT và protocol E2EE có thể đổi mà không báo trước.
 
@@ -24,11 +24,11 @@ nhạy cảm. Không đưa chúng vào issue, log, dữ liệu test hoặc commi
 
 ## Khởi động E2EE với fbchat
 
-Cài CLI từ thư mục gốc của checkout và build Go bridge từ cùng mã nguồn
-trước khi chạy bot. [Hướng dẫn build bridge](../../README.md#5-build-bridge-e2ee-từ-source)
+Cài CLI và Go bridge trước khi tạo bot.
 
 ```bash
-python -m pip install -e ".[encrypted-storage]"
+python -m pip install "fbchat-v2[encrypted-storage]==2.3.6"
+fbchat bridge install
 fbchat init my-bot
 cd my-bot
 fbchat login
@@ -38,8 +38,8 @@ python bot.py
 `fbchat bridge install` tự chọn asset theo hệ điều hành và kiến trúc. Lần tải
 đầu đối chiếu `SHA256SUMS` của tag cùng phiên bản với checksum trong package
 rồi kiểm tra binary trước khi đặt vào cache. Có sẵn Linux và macOS AMD64/ARM64,
-cùng Windows AMD64. Dùng bridge build từ checkout này cho các tính năng
-theo tài khoản, kể cả khi binary phát hành cũ có cùng số phiên bản.
+cùng Windows AMD64. Nếu cài CLI từ checkout, build bridge từ cùng mã nguồn.
+[Hướng dẫn build bridge](../../README.md#5-build-bridge-e2ee-từ-source)
 
 `fbchat login` hỏi mật khẩu và chỉ hỏi mã OTP khi Facebook yêu cầu 2FA.
 Phiên lưu ở `.state/session.enc`. Khi chưa cấp `FB_SESSION_KEY`, CLI tạo khóa
@@ -74,7 +74,7 @@ trả lời `/ping` trong đúng hội thoại đó.
 ## Cài package và kiểm tra session
 
 ```bash
-python -m pip install "fbchat-v2==2.3.5"
+python -m pip install "fbchat-v2==2.3.6"
 ```
 
 Đặt cookie vào biến môi trường `FB_COOKIES` trên máy của bạn. Trong PowerShell:
