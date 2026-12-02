@@ -9,8 +9,6 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
-## [3.0.0] - 2026-12-03
-
 Nguồn website song ngữ nằm trong `website/`. Workflow Pages kiểm tra nội dung
 và phát hành các file tĩnh từ nhánh `main`.
 

@@ -54,8 +54,8 @@ quản lý vòng đời Redis client. Quota vẫn nằm trong tiến trình đan
 
 ## Health và metrics
 
-`create_health_app(manager)` trong `fbchat_v2.webhook` tạo hai route. Cài
-`fbchat-v2[webhook]` để dùng HTTP adapter.
+`create_health_app(manager)` trong `fbchat_v2.webhook` tạo hai route. Chạy
+`python -m pip install -e ".[webhook]"` từ checkout để cài HTTP adapter.
 
 | Route | Phản hồi |
 |---|---|
@@ -103,7 +103,7 @@ muốn xuất trạng thái sang OpenTelemetry.
 ## Webhook và nhận reply
 
 Ví dụ `examples/04_webhook_bot.py` dùng kho phiên của CLI. Sau khi cài
-`fbchat-v2[encrypted-storage,webhook]` và đăng nhập, cấp `FB_WEBHOOK_URL`
+`python -m pip install -e ".[encrypted-storage,webhook]"` và đăng nhập, cấp `FB_WEBHOOK_URL`
 cùng `FB_WEBHOOK_SECRET` từ secret manager rồi chạy ví dụ. App lắng nghe
 `127.0.0.1:8765`. Route metrics và health phù hợp với mạng vận hành riêng.
 

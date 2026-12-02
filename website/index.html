@@ -1057,13 +1057,12 @@ await _addAdmin.func(
 <h2><span class="vi">Bot mẫu <code>src/main.py</code></span><span class="en">Example Bot <code>src/main.py</code></span></h2>
 <p><span class="vi">Bot mẫu minh họa vòng đời ứng dụng và không được thiết kế như một framework hoàn chỉnh cho môi trường production. Ví dụ thể hiện cách kết hợp storage, session, HTTP client, hàng đợi E2EE, bộ định tuyến lệnh và quy trình kết thúc ứng dụng.</span><span class="en">The example bot illustrates the application lifecycle and is not designed as a complete framework for production environments. The example shows how to combine storage, session, HTTP client, E2EE queue, command router and the application teardown process.</span></p>
 </header>
-<h3><span class="vi">Khởi tạo bot với CLI từ v3.0</span><span class="en">Create a bot with the v3.0 CLI</span></h3>
-<pre data-lang="bash"><code>python -m pip install "fbchat-v2[encrypted-storage]"
+<h3><span class="vi">Khởi tạo bot với CLI từ source</span><span class="en">Create a bot with the CLI from source</span></h3>
+<p><span class="vi">Cài CLI từ checkout hiện tại và build Go bridge cùng mã nguồn. <a href="https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md#khởi-động-e2ee-với-fbchat" rel="noopener" target="_blank">Hướng dẫn cài →</a></span><span class="en">Install the CLI from the current checkout and build the Go bridge from the same source. <a href="https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md#khởi-động-e2ee-với-fbchat" rel="noopener" target="_blank">Setup guide →</a></span></p>
+<pre data-lang="bash"><code>python -m pip install -e ".[encrypted-storage]"
 fbchat init my-bot
 cd my-bot
-fbchat bridge install
 fbchat login
-fbchat doctor
 python bot.py</code></pre>
 <p><span class="vi">Dùng <code>MessengerBot</code> cho từng tài khoản và <code>BotManager</code> để chạy nhiều tài khoản. Extra <code>webhook</code> có metrics, health và nhận reply ký HMAC. <a href="https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/operations.md" rel="noopener" target="_blank">Hướng dẫn vận hành →</a></span><span class="en">Use <code>MessengerBot</code> for one account and <code>BotManager</code> for an account pool. The <code>webhook</code> extra includes metrics, health, and HMAC-signed replies. <a href="https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/operations.md" rel="noopener" target="_blank">Operations guide →</a></span></p>
 <h3><span class="vi">Cấu hình bot mẫu từ source</span><span class="en">Configure the source example bot</span></h3>

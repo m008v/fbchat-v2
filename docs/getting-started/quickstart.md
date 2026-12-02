@@ -14,7 +14,8 @@ Trong trang này:
 - [Session storage](#session-storage)
 - [Chạy bot dài hạn](#chạy-bot-dài-hạn)
 
-Dùng Python 3.10 trở lên. Các ví dụ bên dưới dùng `fbchat-v2==3.0.0`.
+Dùng Python 3.10 trở lên. Các ví dụ CLI, transport và webhook dùng checkout
+hiện tại của repository.
 Đây là API Facebook không chính thức; endpoint, token HTML, GraphQL `doc_id`,
 payload MQTT và protocol E2EE có thể đổi mà không báo trước.
 
@@ -23,23 +24,22 @@ nhạy cảm. Không đưa chúng vào issue, log, dữ liệu test hoặc commi
 
 ## Khởi động E2EE với fbchat
 
-Chạy các lệnh sau với bản phát hành có CLI và extra mã hóa.
+Cài CLI từ thư mục gốc của checkout và build Go bridge từ cùng mã nguồn
+trước khi chạy bot. [Hướng dẫn build bridge](../../README.md#5-build-bridge-e2ee-từ-source)
 
 ```bash
-python -m pip install "fbchat-v2[encrypted-storage]"
+python -m pip install -e ".[encrypted-storage]"
 fbchat init my-bot
 cd my-bot
-fbchat bridge install
 fbchat login
-fbchat doctor
 python bot.py
 ```
 
 `fbchat bridge install` tự chọn asset theo hệ điều hành và kiến trúc. Lần tải
 đầu đối chiếu `SHA256SUMS` của tag cùng phiên bản với checksum trong package
 rồi kiểm tra binary trước khi đặt vào cache. Có sẵn Linux và macOS AMD64/ARM64,
-cùng Windows AMD64. Checkout source cần tự build bridge hoặc cấp
-`FBCHAT_E2EE_SHA256` từ nguồn tin cậy để tải asset release.
+cùng Windows AMD64. Dùng bridge build từ checkout này cho các tính năng
+theo tài khoản, kể cả khi binary phát hành cũ có cùng số phiên bản.
 
 `fbchat login` hỏi mật khẩu và chỉ hỏi mã OTP khi Facebook yêu cầu 2FA.
 Phiên lưu ở `.state/session.enc`. Khi chưa cấp `FB_SESSION_KEY`, CLI tạo khóa
@@ -48,8 +48,8 @@ dùng `FB_SESSION_FILE` để chọn file phiên. Khi đổi đường dẫn, c�
 khóa qua `FB_SESSION_KEY` hoặc đăng nhập lại ở đường dẫn mới.
 
 `fbchat doctor` kiểm tra Python, SHA-256 của bridge, HTTPS tới Facebook và
-hiệu lực của phiên đang lưu. Nếu dùng binary tự build qua `FBCHAT_E2EE_BIN`,
-cấp `FBCHAT_E2EE_SHA256` tương ứng để Doctor xác minh.
+hiệu lực của phiên đang lưu. Với binary tự build, cấp SHA-256 tin cậy qua
+`FBCHAT_E2EE_SHA256` để Doctor xác minh.
 Đặt `FB_CHAT_JID` bằng JID hội thoại của bạn để bot trả lời `/ping`.
 
 ## Chạy bot E2EE qua Docker Compose
@@ -74,7 +74,7 @@ trả lời `/ping` trong đúng hội thoại đó.
 ## Cài package và kiểm tra session
 
 ```bash
-python -m pip install "fbchat-v2==3.0.0"
+python -m pip install "fbchat-v2==2.3.5"
 ```
 
 Đặt cookie vào biến môi trường `FB_COOKIES` trên máy của bạn. Trong PowerShell:

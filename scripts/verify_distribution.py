@@ -20,7 +20,7 @@ from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path, PurePosixPath
 
 DISTIBUTION_NAME = "fbchat-v2"
-EXPECTED_VERSION = "3.0.0"
+EXPECTED_VERSION = "2.3.5"
 PACKAGE_NAMES = ("fbchat_v2",)
 CLI_ENTRYPOINT = "fbchat_v2.cli:main"
 _SYNC_MODULE_NAME = (
