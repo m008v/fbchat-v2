@@ -9,8 +9,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
-> Các thay đổi website dưới đây hiện chỉ nằm trong working copy `website/` đang
-> bị Git ignore; chúng chưa thuộc tag hoặc package phát hành nào.
+Nguồn website song ngữ nằm trong `website/`. Workflow Pages kiểm tra nội dung
+và phát hành các file tĩnh từ nhánh `main`.
 
 ### Added
 
