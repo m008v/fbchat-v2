@@ -32,8 +32,9 @@ fbchat-v2-pypi/
 
 Source package `2.3.6` được đồng bộ từ sdist đã xác minh của
 [GitHub Release `v2.3.6`](https://github.com/m008v/fbchat-v2/releases/tag/v2.3.6),
-build từ main `15d045e`. Cả 63 file package, README Việt/Anh và changelog khớp
-payload của release. Các module tiếp tục dùng import `fbchat_v2.*`.
+build từ main `15d045e`. Lần đồng bộ đó lấy 63 file package, README Việt/Anh
+và changelog từ payload release. Hai README và changelog trên nhánh `pypi`
+đã cập nhật link tài liệu sau lần đồng bộ. Các module dùng import `fbchat_v2.*`.
 
 Ở checkout main, code package được sinh vào `build/fbchat_v2` khi cài/build,
 không còn được track trong `src/fbchat_v2`. Khi đồng bộ development sang đây,

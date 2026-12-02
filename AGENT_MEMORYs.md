@@ -1,5 +1,14 @@
 # Agent Memories
 
+## 2026-12-03 — Đổi địa chỉ tài liệu trên nhánh pypi
+
+- Đổi link tài liệu trong README Việt/Anh, changelog và metadata PEP 621
+  sang `https://nqminkhuy.com/fbchat/`. PACKAGING ghi nhận lần đồng bộ
+  từ release 2.3.6 và lần cập nhật link sau đó.
+- Bảy regression test đạt. Wheel và sdist build thử trong thư mục tạm
+  qua Twine strict. Metadata và README đóng gói đều chứa link mới.
+- Đã quét UTF-8 và mojibake trên năm file tài liệu và metadata thay đổi.
+
 ## 2026-12-03 — Đồng bộ package 2.3.6 từ bản phát hành
 
 - Đồng bộ 63 file package, README Việt/Anh, changelog và LICENSE từ sdist

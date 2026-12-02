@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/badge/license-See%20LICENSE-lightgrey)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-MinhHuyDev-26A5E4?logo=telegram&logoColor=white)](https://t.me/MinhHuyDev)
 
-[🇻🇳 Tiếng Việt](README.md) · [📖 Bilingual documentation](https://m008v.github.io/fbchat-v2/) · [📦 PyPI](https://pypi.org/project/fbchat-v2/) · [ 📊 Flowchart](FLOWCHART.md) · [🐛 Report bugs](https://github.com/m008v/fbchat-v2/issues)
+[🇻🇳 Tiếng Việt](README.md) · [📖 Bilingual documentation](https://nqminkhuy.com/fbchat/) · [📦 PyPI](https://pypi.org/project/fbchat-v2/) · [ 📊 Flowchart](FLOWCHART.md) · [🐛 Report bugs](https://github.com/m008v/fbchat-v2/issues)
 
 </div>
 
