@@ -7,19 +7,19 @@
 [![Status](https://img.shields.io/badge/status-active-22c55e)](https://github.com/m008v/fbchat-v2)
 [![PyPI](https://img.shields.io/pypi/v/fbchat-v2?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/fbchat-v2/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-2.3.5-blue)](https://github.com/m008v/fbchat-v2/releases)
+[![Version](https://img.shields.io/badge/version-3.0.0-blue)](https://github.com/m008v/fbchat-v2/releases)
 [![Issues](https://img.shields.io/github/issues/m008v/fbchat-v2?color=orange)](https://github.com/m008v/fbchat-v2/issues)
 [![License](https://img.shields.io/badge/license-Xem%20LICENSE-lightgrey)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-MinhHuyDev-26A5E4?logo=telegram&logoColor=white)](https://t.me/MinhHuyDev)
 
-[🇬🇧 English](README_EN.md) · [📖 Tài liệu](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md) · [📦 PyPI](https://pypi.org/project/fbchat-v2/) · [ 📊 Sơ đồ luồng](FLOWCHART.md) · [🐛 Báo lỗi](https://github.com/m008v/fbchat-v2/issues)
+[🇬🇧 English](README_EN.md) · [📖 Tài liệu song ngữ](https://m008v.github.io/fbchat-v2/) · [📦 PyPI](https://pypi.org/project/fbchat-v2/) · [ 📊 Sơ đồ luồng](FLOWCHART.md) · [🐛 Báo lỗi](https://github.com/m008v/fbchat-v2/issues)
 
 </div>
 
 ---
 
 > [!IMPORTANT]
-> Bản 2.3.5 dùng `async/await`. Nếu đang dùng bản cũ, bạn cần sửa cách gọi hàm theo ví dụ bên dưới. Muốn giữ code đồng bộ thì dùng bản [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
+> Bản 3.0.0 dùng `async/await`. Nếu đang dùng bản cũ, bạn cần sửa cách gọi hàm theo ví dụ bên dưới. Muốn giữ code đồng bộ thì dùng bản [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
 
 > [!WARNING]
 > Đây không phải sản phẩm chính thức của Facebook. Nếu cần API chatbot chính thức, xem [Messenger Platform](https://developers.facebook.com/docs/messenger-platform/). `fbchat-v2` dùng tài khoản và cookie Facebook cá nhân, nên có rủi ro với bảo mật phiên và tài khoản. Cân nhắc trước khi sử dụng.
@@ -33,7 +33,7 @@ Mình là MinhHuyDev (`m008v`), tác giả và người duy trì dự án.
 
 Từ 2.3.4, MQTT/E2EE tự nối lại khi mất mạng, phân biệt lỗi cookie và có callback
 trạng thái. Xem [cách cấu hình](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại).
-E2EE cần bridge 2.3.5; wrapper không dùng binary cũ thiếu contract reconnect.
+E2EE cần bridge 3.0.0; wrapper không dùng binary cũ thiếu contract reconnect.
 
 Cảm ơn mọi người đã góp ý và báo lỗi. Đây là API không chính thức nên một số chức năng có thể hỏng khi Facebook thay đổi. Nếu gặp lỗi, mở issue trên [GitHub](https://github.com/m008v/fbchat-v2/issues) kèm cách tái hiện và log đã che thông tin nhạy cảm, hoặc nhắn mình qua [Telegram](https://t.me/MinhHuyDev).
 
@@ -191,20 +191,24 @@ Phụ thuộc Python chính trong `pyproject.toml`:
 
 ```toml
 dependencies = [
-    "httpx>=0.27.0",
+    "httpx[http2]>=0.27.0",
+    "h2>=4.4.1",
     "paho-mqtt>=1.6.1",
     "pyotp>=2.9.0",
-    "requests>=2.32.0",
 ]
 ```
 
-`httpx` xử lý HTTP cho session và các feature async. `requests` vẫn được dùng ở phần đăng nhập bằng thông tin tài khoản và upload compatibility chạy blocking.
+`httpx` xử lý HTTP cho session, login và upload. Xem cách mở
+[`AccountTransport` và lưu session mã hóa](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md#chạy-bot-dài-hạn)
+khi chạy bot từ source.
 
 ---
 
 ## 📦 Cài đặt
 
-> Các bước dưới đây hướng dẫn cài từ source. Môi trường ảo ở bước 2 là tùy chọn; bước 5 bắt buộc nếu chạy bot mẫu `src/main.py` hoặc dùng E2EE.
+Nếu đã cài bản phát hành có lệnh `fbchat`, dùng `fbchat bridge install` để cài Go bridge cùng phiên bản. Quickstart có luồng tạo bot mẫu, đăng nhập 2FA và chạy qua Compose. [Khởi động E2EE](docs/getting-started/quickstart.md#khởi-động-e2ee-với-fbchat)
+
+Các bước dưới đây dành cho cài đặt từ source. Môi trường ảo ở bước 2 là tùy chọn.
 
 ### 1. Clone mã nguồn
 
@@ -254,7 +258,7 @@ python scripts/verify_distribution.py
 
 Không cần đặt `PYTHONPATH=src` và không import bằng prefix `src.`.
 
-### 5. Build bridge E2EE - bắt buộc cho bot mẫu
+### 5. Build bridge E2EE từ source
 
 Nếu chỉ dùng API HTTP hoặc listener MQTT thường, bạn có thể bỏ qua bước này. `src/main.py`, `_e2ee_listening_test.py` và `_e2ee_send_test.py` cần binary Go `fbchat-bridge-e2ee`: nếu bridge không sẵn sàng, chúng dừng thay vì chuyển sang Python MQTT.
 
@@ -304,9 +308,9 @@ Lần build đầu mất vài phút (~300 MB cache Go module). Sau đó binary k
 ```bash
 cd ..
 # Windows
-python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.3.5
+python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 3.0.0
 # Linux/macOS
-python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.3.5
+python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 3.0.0
 ```
 
 Nếu binary không nằm ở vị trí mặc định, đặt biến môi trường:
@@ -322,7 +326,7 @@ Xem thêm trong [`bridge-e2ee/README.md`](bridge-e2ee/README.md).
 
 ### 6. Cấu hình cookie
 
-Sao chép [`src/config.example.json`](src/config.example.json) thành `src/config.json`, rồi dán cookie phiên Facebook vào trường `cookies`. Xem chi tiết ở mục [Cấu hình](#-cấu-hình).
+Sao chép [`src/config.example.json`](src/config.example.json) thành `src/config.json` để đặt lệnh và quyền quản trị. Cấp cookie bằng secret môi trường `FB_COOKIES`. Để lưu phiên qua lần khởi động lại, cấu hình [kho phiên mã hóa](docs/getting-started/quickstart.md#chạy-bot-dài-hạn).
 
 ### 7. Smoke test
 
@@ -352,7 +356,6 @@ Ví dụ:
 {
   "botName": "fbchat-v2 demo bot",
   "prefix": "/",
-  "cookies": "c_user=...; xs=...; fr=...; datr=...;",
   "admins": [
     "1000xxxxxxxxxx"
   ],
@@ -373,9 +376,8 @@ Ví dụ:
 | `version` | Không | Metadata cho config, bot mẫu hiện không dùng |
 
 `src/config.json` được Git bỏ qua. Bot đặt quyền file thành `0600` trên
-POSIX hoặc ACL riêng cho user hiện tại/SYSTEM trên Windows. Không dùng
-`config.example.json` để chứa cookie thật, và chỉ bật hai tùy chọn log trên khi
-đang debug trong môi trường kiểm soát.
+POSIX hoặc ACL riêng cho user hiện tại/SYSTEM trên Windows. Hai tùy chọn log
+dùng khi cần chẩn đoán trong môi trường kiểm soát.
 
 ---
 
@@ -442,6 +444,9 @@ if result.get("error"):
 `threadID` có thể là một ID hoặc danh sách ID khi `typeChat="user"`. Khi gửi attachment, `typeAttachment` và `attachmentID` phải đi cùng nhau.
 
 ### Tái sử dụng HTTP connection
+
+`AccountTransport` quản lý pool và proxy cho từng tài khoản. Ví dụ dưới đây
+dùng khi ứng dụng tự quản lý HTTP client.
 
 ```python
 import asyncio
@@ -565,11 +570,15 @@ Các action edit, unsend, typing, mark-read, gửi ảnh/audio và download medi
 
 ## 🤖 Bot mẫu
 
+`MessengerBot` kết hợp session, listener và gửi tin. `BotManager` chạy nhiều
+tài khoản với proxy cố định và kho phiên riêng. Extra `webhook` cung cấp
+`/healthz`, `/metrics` và ví dụ nhận reply có chữ ký. [Hướng dẫn vận hành](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/operations.md)
+
 [`src/main.py`](src/main.py) ghép các phần trên thành một bot async:
 
-1. Đọc config bằng `FileSessionStorage`.
-2. Gọi `await dataGetHome(...)` và kiểm tra các field bắt buộc.
-3. Mở một `httpx.AsyncClient` dùng chung cho command HTTP.
+1. Đọc cấu hình bot và nạp nguồn cookie từ môi trường hoặc kho phiên mã hóa.
+2. Mở `AccountTransport` để chia sẻ HTTP client trong suốt vòng đời bot.
+3. Gọi `await dataGetHome(...)` và kiểm tra các trường bắt buộc.
 4. Chạy `listeningE2EEEvent.connect_mqtt()` trong một task.
 5. Chuyển callback bridge sang `asyncio.Queue` thread-safe.
 6. Đọc lệnh và bỏ qua message do chính bot gửi.
@@ -615,7 +624,7 @@ ruff check src tests scripts
 black --check src tests scripts
 mypy
 python -m build --wheel
-python scripts/verify_distribution.py dist/fbchat_v2-2.3.5-py3-none-any.whl
+python scripts/verify_distribution.py dist/fbchat_v2-3.0.0-py3-none-any.whl
 git diff --check
 ```
 

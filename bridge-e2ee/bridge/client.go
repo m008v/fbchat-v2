@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -55,6 +56,7 @@ type Client struct {
 	DeviceStore *DeviceStore
 	Logger      zerolog.Logger
 	FBID        int64
+	proxy       string
 	Platform    types.Platform
 
 	eventChan            chan *Event
@@ -91,6 +93,7 @@ type ClientConfig struct {
 	DeviceData     string            `json:"deviceData,omitempty"`     // JSON string of device data (optional, takes priority over DevicePath)
 	E2EEMemoryOnly bool              `json:"e2eeMemoryOnly,omitempty"` // If true, E2EE state is stored in memory only (no file, no events)
 	LogLevel       string            `json:"logLevel"`
+	Proxy          string            `json:"proxy,omitempty"`
 }
 
 type e2eeConnectOperations struct {
@@ -142,9 +145,24 @@ func NewClient(cfg *ClientConfig) (*Client, error) {
 	console := zerolog.ConsoleWriter{Out: os.Stderr}
 	logger := zerolog.New(newRedactingLogWriter(console)).With().Timestamp().Logger()
 
+	settings := exhttp.ClientSettings{}
+	if cfg.Proxy != "" {
+		parsed, err := url.Parse(cfg.Proxy)
+		if err != nil || parsed.Hostname() == "" ||
+			(parsed.Scheme != "http" && parsed.Scheme != "https" && parsed.Scheme != "socks5") ||
+			(parsed.Path != "" && parsed.Path != "/") ||
+			parsed.RawQuery != "" || parsed.Fragment != "" {
+			return nil, errors.New("invalid account proxy configuration")
+		}
+		settings, err = settings.WithProxy(cfg.Proxy)
+		if err != nil {
+			return nil, errors.New("invalid account proxy configuration")
+		}
+	}
+
 	// Create messagix client
 	msgClient := messagix.NewClient(cks, logger, &messagix.Config{
-		ClientSettings: exhttp.ClientSettings{},
+		ClientSettings: settings,
 	})
 
 	// Create device store
@@ -178,6 +196,7 @@ func NewClient(cfg *ClientConfig) (*Client, error) {
 		DeviceStore:        deviceStore,
 		Logger:             logger,
 		Platform:           platform,
+		proxy:              cfg.Proxy,
 		eventChan:          make(chan *Event, 100),
 		ctx:                ctx,
 		cancel:             cancel,
@@ -274,7 +293,18 @@ func (c *Client) Connect() (_ *UserInfo, _ *InitialData, err error) {
 // ConnectE2EE sets up and connects the E2EE client
 func (c *Client) ConnectE2EE() error {
 	return c.connectE2EE(e2eeConnectOperations{
-		prepare: c.Messagix.PrepareE2EEClient,
+		prepare: func() (*whatsmeow.Client, error) {
+			client, err := c.Messagix.PrepareE2EEClient()
+			if err != nil {
+				return nil, err
+			}
+			if c.proxy != "" {
+				if err := client.SetProxyAddress(c.proxy); err != nil {
+					return nil, errors.New("invalid E2EE account proxy configuration")
+				}
+			}
+			return client, nil
+		},
 		register: func() error {
 			return c.Messagix.RegisterE2EE(c.ctx, c.FBID)
 		},

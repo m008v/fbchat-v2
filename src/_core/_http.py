@@ -1,97 +1,171 @@
-"""
-Đường dẫn file:
-  src/_core/_http.py
-
-Mục đích:
-  - Wrapper bao bọc httpx.AsyncClient để thực hiện các request HTTP cơ bản.
-
-Cách hoạt động:
-  - Nạp dependency/guard cần thiết, thực hiện các async HTTP requests tới API nội bộ hoặc GraphQL của Facebook.
-  - Các thao tác request đều phải thông qua httpx.AsyncClient và module _core._utils để bảo đảm an toàn kết nối.
-  - Payload gửi đi/nhận về được xử lý JSON cẩn thận, bắt lỗi try-except đầy đủ để tránh crash hệ thống.
-
-File liên quan:
-  - src/main.py và các entrypoint khác.
-  - Phụ thuộc vào _core._session, _core._utils để khởi tạo và thao tác HTTP.
-
-Author: @m008v (MinhHuyDev)
-"""
+"""HTTPX transport dùng chung cho API đồng bộ và bất đồng bộ."""
 
 from __future__ import annotations
 
-from typing import Any, TypeAlias
+from collections.abc import Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import httpx
 
+if TYPE_CHECKING:
+    from _core._transport import AccountTransport
+
 DEFAULT_TIMEOUT = 60.0
 TimeoutValue: TypeAlias = float | httpx.Timeout | None
+_SESSION_HOSTS = frozenset({"www.facebook.com", "upload.facebook.com"})
+_ACTIVE_TRANSPORT: ContextVar[AccountTransport | None] = ContextVar(
+    "fbchat_account_transport", default=None
+)
 
 
-def _clean_kwargs(
-    kwargs: dict[str, Any],
-) -> tuple[str, bool, TimeoutValue, dict[str, Any]]:
-    """Sao chép và chuẩn hoá kwargs mà không sửa dict của caller."""
-    cleaned = dict(kwargs)
-    url = str(cleaned.pop("url"))
-    verify = bool(cleaned.pop("verify", True))
-    timeout = cleaned.pop("timeout", DEFAULT_TIMEOUT)
-    cleaned.pop("proxies", None)  # tên cũ của requests, không hợp lệ với httpx
-    return url, verify, timeout, cleaned
+@dataclass(frozen=True)
+class _RequestOptions:
+    url: httpx.URL
+    verify: bool
+    timeout: TimeoutValue
+    proxy: str | None
+    proxy_overridden: bool
+    read_only: bool
+    kwargs: dict[str, Any]
 
 
-# ── Sync ────────────────────────────────────────────────────────────────
+def current_account_transport() -> AccountTransport | None:
+    return _ACTIVE_TRANSPORT.get()
+
+
+def normalize_proxy(value: str | None) -> str | None:
+    """Hỗ trợ URL proxy cố định và định dạng ip:port cũ."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Proxy phải là URL hoặc địa chỉ host:port.")
+    value = value.strip()
+    if not value:
+        raise ValueError("URL proxy không được rỗng.")
+    try:
+        url = httpx.URL(value if "://" in value else f"http://{value}")
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError("URL proxy không hợp lệ.") from None
+    if (
+        url.scheme not in {"http", "https", "socks5"}
+        or not url.host
+        or url.raw_path != b"/"
+        or url.fragment
+    ):
+        raise ValueError("Proxy cần dùng HTTP, HTTPS hoặc SOCKS5, không kèm path.")
+    return str(url)
+
+
+def _request_options(request_kwargs: Mapping[str, Any]) -> _RequestOptions:
+    kwargs = dict(request_kwargs)
+    url = httpx.URL(kwargs.pop("url"))
+    verify = bool(kwargs.pop("verify", True))
+    timeout = kwargs.pop("timeout", DEFAULT_TIMEOUT)
+    proxy = kwargs.pop("proxy", None)
+    legacy = kwargs.pop("proxies", None)
+    read_only = kwargs.pop("_read_only", False) is True
+    proxy_overridden = proxy is not None or legacy is not None
+    if proxy is not None and legacy is not None:
+        raise ValueError("Chỉ truyền một trong hai tham số proxy và proxies.")
+    if isinstance(legacy, Mapping):
+        if set(legacy) - {"http", "http://", "https", "https://", "all", "all://"}:
+            raise ValueError("Mapping proxies chỉ nhận scheme http, https hoặc all.")
+        # Kiểm tra cả cấu hình chưa dùng để lỗi gõ sai không bị bỏ qua.
+        routes = {key: normalize_proxy(value) for key, value in legacy.items()}
+        proxy = next(
+            (
+                routes[key]
+                for key in (f"{url.scheme}://", url.scheme, "all://", "all")
+                if key in routes
+            ),
+            None,
+        )
+    elif legacy is not None:
+        proxy = legacy
+    return _RequestOptions(
+        url,
+        verify,
+        timeout,
+        normalize_proxy(proxy),
+        proxy_overridden,
+        read_only,
+        kwargs,
+    )
+
+
+def _check_injected_client(options: _RequestOptions) -> None:
+    if options.proxy_overridden:
+        raise ValueError("Cấu hình proxy khi tạo client, không truyền theo request.")
+
+
+def _request_blocking(
+    method: str, request_kwargs: Mapping[str, Any], client: httpx.Client | None
+) -> httpx.Response:
+    options = _request_options(request_kwargs)
+    scoped = current_account_transport()
+    if scoped is not None and options.url.host in _SESSION_HOSTS:
+        if client is not None:
+            raise ValueError("AccountTransport đã sở hữu client cho phiên này.")
+        return scoped._request_from_worker(method, options)
+    if client is not None:
+        _check_injected_client(options)
+        send = client.post if method == "POST" else client.get
+        return send(options.url, timeout=options.timeout, **options.kwargs)
+    with httpx.Client(
+        verify=options.verify,
+        proxy=options.proxy,
+        trust_env=not options.proxy_overridden,
+        timeout=options.timeout,
+    ) as owned_client:
+        if method == "POST":
+            return owned_client.post(options.url, **options.kwargs)
+        return owned_client.get(options.url, **options.kwargs)
+
+
+async def _request_async(
+    method: str, request_kwargs: Mapping[str, Any], client: httpx.AsyncClient | None
+) -> httpx.Response:
+    options = _request_options(request_kwargs)
+    scoped = current_account_transport()
+    if scoped is not None and options.url.host in _SESSION_HOSTS:
+        if client is not None:
+            raise ValueError("AccountTransport đã sở hữu client cho phiên này.")
+        return await scoped._request(method, options)
+    if client is not None:
+        _check_injected_client(options)
+        send = client.post if method == "POST" else client.get
+        return await send(options.url, timeout=options.timeout, **options.kwargs)
+    async with httpx.AsyncClient(
+        verify=options.verify,
+        proxy=options.proxy,
+        trust_env=not options.proxy_overridden,
+        timeout=options.timeout,
+    ) as owned_client:
+        async_send = owned_client.post if method == "POST" else owned_client.get
+        return await async_send(options.url, **options.kwargs)
 
 
 def post_blocking(
-    request_kwargs: dict[str, Any],
-    *,
-    client: httpx.Client | None = None,
+    request_kwargs: dict[str, Any], *, client: httpx.Client | None = None
 ) -> httpx.Response:
-    """Gửi POST đồng bộ; cho phép tái sử dụng ``httpx.Client`` nếu cần."""
-    url, verify, timeout, kwargs = _clean_kwargs(request_kwargs)
-    if client is not None:
-        return client.post(url, timeout=timeout, **kwargs)
-    with httpx.Client(verify=verify, timeout=timeout) as owned_client:
-        return owned_client.post(url, **kwargs)
+    return _request_blocking("POST", request_kwargs, client)
 
 
 def get_blocking(
-    request_kwargs: dict[str, Any],
-    *,
-    client: httpx.Client | None = None,
+    request_kwargs: dict[str, Any], *, client: httpx.Client | None = None
 ) -> httpx.Response:
-    """Gửi GET đồng bộ; cho phép tái sử dụng ``httpx.Client`` nếu cần."""
-    url, verify, timeout, kwargs = _clean_kwargs(request_kwargs)
-    if client is not None:
-        return client.get(url, timeout=timeout, **kwargs)
-    with httpx.Client(verify=verify, timeout=timeout) as owned_client:
-        return owned_client.get(url, **kwargs)
-
-
-# ── Async ───────────────────────────────────────────────────────────────
+    return _request_blocking("GET", request_kwargs, client)
 
 
 async def post_async(
-    request_kwargs: dict[str, Any],
-    *,
-    client: httpx.AsyncClient | None = None,
+    request_kwargs: dict[str, Any], *, client: httpx.AsyncClient | None = None
 ) -> httpx.Response:
-    """Gửi POST bất đồng bộ, không chặn event loop."""
-    url, verify, timeout, kwargs = _clean_kwargs(request_kwargs)
-    if client is not None:
-        return await client.post(url, timeout=timeout, **kwargs)
-    async with httpx.AsyncClient(verify=verify, timeout=timeout) as owned_client:
-        return await owned_client.post(url, **kwargs)
+    return await _request_async("POST", request_kwargs, client)
 
 
 async def get_async(
-    request_kwargs: dict[str, Any],
-    *,
-    client: httpx.AsyncClient | None = None,
+    request_kwargs: dict[str, Any], *, client: httpx.AsyncClient | None = None
 ) -> httpx.Response:
-    """Gửi GET bất đồng bộ, không chặn event loop."""
-    url, verify, timeout, kwargs = _clean_kwargs(request_kwargs)
-    if client is not None:
-        return await client.get(url, timeout=timeout, **kwargs)
-    async with httpx.AsyncClient(verify=verify, timeout=timeout) as owned_client:
-        return await owned_client.get(url, **kwargs)
+    return await _request_async("GET", request_kwargs, client)

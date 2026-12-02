@@ -58,6 +58,9 @@ import httpx
 
 from _core import __version__ as _PACKAGE_VERSION
 from _core._console import safe_print as _safe_print
+from _core._http import current_account_transport, normalize_proxy
+from _core._metrics import BotMetrics
+from _core._transport import AccountTransport
 from _core._utils import parse_cookie_string
 from _messaging._bridge_checksums import BRIDGE_RELEASE_VERSION, BRIDGE_SHA256
 from _messaging._reconnect import (
@@ -73,6 +76,7 @@ from _messaging._reconnect import (
 
 
 _MAX_BRIDGE_SIZE = 200 * 1024 * 1024
+_MAX_BRIDGE_MANIFEST_SIZE = 16 * 1024
 _RELEASE_VERSION_PATTERN = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]*")
 _TRUSTED_DOWNLOAD_HOSTS = {
     "api.github.com",
@@ -97,6 +101,19 @@ _BRIDGE_PROTOCOL_VERSION = 1
 _BRIDGE_REQUIRED_CAPABILITIES = frozenset(
     {"newClient", "connect", "connectE2EE", "isConnected", "events"}
 )
+_MESSAGE_SEND_METHODS = frozenset(
+    {
+        "sendMessage",
+        "sendImage",
+        "sendFile",
+        "sendE2EEMessage",
+        "sendE2EESticker",
+        "sendE2EEVideo",
+        "sendE2EEDocument",
+        "sendE2EEAudio",
+        "sendE2EEImage",
+    }
+)
 _BRIDGE_STATE_EVENT = "__bridge_state__"
 _BRIDGE_RELEASE_REPOSITORY = "m008v/fbchat-v2"
 DELIVERY_STATUS_UNKNOWN = "unknown"
@@ -115,6 +132,9 @@ _BRIDGE_UUID_PATTERN = re.compile(
     r"[89ab][0-9a-f]{3}-[0-9a-f]{12}\b"
 )
 _BRIDGE_URL_QUERY_PATTERN = re.compile(r"(https?://[^\s?\"']+)\?[^\s\"']+")
+_BRIDGE_PROXY_CREDENTIALS_PATTERN = re.compile(
+    r"(?i)((?:https?|socks5)://)[^/\s@\"']+@"
+)
 _BRIDGE_SENSITIVE_KV_PATTERN = re.compile(
     r"(?i)([\"']?(?:cookie|cookies|cookieFacebook|access_token|token|secret|"
     r"authorization|id|(?!(?:database_id|stream_id)\b)[A-Za-z][A-Za-z0-9_-]*id|"
@@ -153,7 +173,14 @@ def _is_sensitive_bridge_log_key(key: str) -> bool:
         return True
     if any(
         marker in normalized
-        for marker in ("cookie", "token", "secret", "password", "authorization")
+        for marker in (
+            "cookie",
+            "token",
+            "secret",
+            "password",
+            "authorization",
+            "proxy",
+        )
     ):
         return True
     if "cursor" in normalized or "prekey" in normalized:
@@ -232,6 +259,9 @@ def _redact_bridge_text_fallback(value: str) -> str:
     )
     value = _BRIDGE_URL_QUERY_PATTERN.sub(
         lambda match: f"{match.group(1)}?{_BRIDGE_REDACTED}", value
+    )
+    value = _BRIDGE_PROXY_CREDENTIALS_PATTERN.sub(
+        lambda match: f"{match.group(1)}{_BRIDGE_REDACTED}@", value
     )
     sensitive_field = _BRIDGE_CONSOLE_SENSITIVE_FIELD_START_PATTERN.search(value)
     if sensitive_field is not None:
@@ -312,17 +342,34 @@ def _binary_name() -> str:
 
 
 def _default_binary_path() -> Path:
-    name = _binary_name()
     here = Path(__file__).resolve()
     project_root = here.parents[2]
     if _is_source_checkout():
-        return project_root / "build" / name
+        return project_root / "build" / _binary_name()
+    return _bridge_cache_path()
 
+
+def _bridge_cache_path() -> Path:
+    version = _expected_package_version()
+    if not _RELEASE_VERSION_PATTERN.fullmatch(version):
+        raise RuntimeError("Phiên bản package không hợp lệ cho thư mục cache bridge.")
     if sys.platform.startswith("win"):
         cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home())
     else:
         cache_root = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
-    return cache_root / "fbchat-v2" / "bridge" / f"v{_PACKAGE_VERSION}" / name
+    return cache_root / "fbchat-v2" / "bridge" / f"v{version}" / _binary_name()
+
+
+def _bridge_binary_for_use() -> tuple[Path, str]:
+    override = os.environ.get("FBCHAT_E2EE_BIN")
+    if override:
+        return Path(override), "override"
+    candidate = _default_binary_path()
+    if _is_source_checkout():
+        if candidate.exists():
+            return candidate, "source"
+        return _bridge_cache_path(), "cache"
+    return candidate, "cache"
 
 
 def _is_source_checkout() -> bool:
@@ -389,19 +436,20 @@ def _release_version_and_digest(binary_name: str) -> tuple[str, str]:
             "Bảng checksum bridge không khớp phiên bản package đang cài đặt."
         )
 
-    expected_sha256 = (
-        (os.environ.get("FBCHAT_E2EE_SHA256") or BRIDGE_SHA256.get(binary_name) or "")
-        .strip()
-        .lower()
+    expected_sha256 = _normalize_bridge_digest(
+        os.environ.get("FBCHAT_E2EE_SHA256") or BRIDGE_SHA256.get(binary_name) or ""
     )
-    if expected_sha256.startswith("sha256:"):
-        expected_sha256 = expected_sha256.partition(":")[2]
+    return release_version, expected_sha256
+
+
+def _normalize_bridge_digest(value: str) -> str:
+    expected_sha256 = value.strip().lower().removeprefix("sha256:")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
         raise RuntimeError(
             "Thiếu checksum SHA-256 tin cậy cho bridge. Hãy tự build, đặt "
             "FBCHAT_E2EE_BIN hoặc cung cấp FBCHAT_E2EE_SHA256 từ nguồn độc lập."
         )
-    return release_version, expected_sha256
+    return expected_sha256
 
 
 def _validate_https_download_url(url: str) -> None:
@@ -437,9 +485,12 @@ def _sha256_file(path: Path) -> str:
 
 def _platform_bridge_asset() -> tuple[str, str]:
     import platform
+    import sysconfig
 
     system = platform.system().lower()
-    machine = platform.machine().lower()
+    machine = platform.machine().strip().lower()
+    if system == "windows" and not machine:
+        machine = sysconfig.get_platform().lower().removeprefix("win-")
     if system not in {"darwin", "linux", "windows"}:
         raise RuntimeError(f"Hệ điều hành không được hỗ trợ để tự động tải: {system}")
     architecture = {
@@ -461,18 +512,81 @@ def _platform_bridge_asset() -> tuple[str, str]:
     return binary_name, goos
 
 
+def _verify_bridge_checksum(path: Path, *, explicit_binary: bool = False) -> None:
+    configured = os.environ.get("FBCHAT_E2EE_SHA256") if explicit_binary else None
+    if configured:
+        expected_sha256 = _normalize_bridge_digest(configured)
+    else:
+        binary_name, _ = _platform_bridge_asset()
+        _, expected_sha256 = _release_version_and_digest(binary_name)
+    if not hmac.compare_digest(_sha256_file(path), expected_sha256):
+        raise RuntimeError("Checksum SHA-256 của bridge không khớp checksum tin cậy.")
+
+
 def _verify_managed_binary(path: Path) -> None:
     import stat
 
-    binary_name, _ = _platform_bridge_asset()
-    _, expected_sha256 = _release_version_and_digest(binary_name)
-    if not hmac.compare_digest(_sha256_file(path), expected_sha256):
-        raise RuntimeError("Checksum SHA-256 của bridge cache không khớp package.")
+    _verify_bridge_checksum(path)
     if os.name != "nt":
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
 
 
-def _download_bridge(target_path: Path) -> None:
+def _release_asset(
+    assets: object, release_tag: str, name: str
+) -> tuple[str, str | None]:
+    if not isinstance(assets, list):
+        raise RuntimeError("GitHub API trả về danh sách asset không hợp lệ.")
+    matches = [
+        asset
+        for asset in assets
+        if isinstance(asset, dict) and asset.get("name") == name
+    ]
+    if len(matches) != 1:
+        raise RuntimeError(f"Cần đúng một asset {name} trên release {release_tag}.")
+    asset = matches[0]
+    download_url = asset.get("browser_download_url")
+    if not isinstance(download_url, str):
+        raise RuntimeError(f"Thiếu URL tải asset {name}.")
+    _validate_https_download_url(download_url)
+    parsed_url = urlparse(download_url)
+    expected_path = (
+        f"/{_BRIDGE_RELEASE_REPOSITORY}/releases/download/{release_tag}/{name}"
+    )
+    if parsed_url.hostname != "github.com" or unquote(parsed_url.path) != expected_path:
+        raise RuntimeError("GitHub API trả về asset ngoài release đã pin.")
+    github_digest = asset.get("digest")
+    return download_url, str(github_digest) if github_digest else None
+
+
+def _verify_release_manifest(url: str, binary_name: str, expected_sha256: str) -> None:
+    manifest = bytearray()
+    with httpx.stream("GET", url, timeout=10, follow_redirects=True) as response:
+        response.raise_for_status()
+        for redirect in [*response.history, response]:
+            _validate_https_download_url(str(redirect.url))
+        for chunk in response.iter_bytes(chunk_size=4096):
+            manifest.extend(chunk)
+            if len(manifest) > _MAX_BRIDGE_MANIFEST_SIZE:
+                raise RuntimeError("SHA256SUMS vượt giới hạn 16 KiB.")
+    try:
+        lines = manifest.decode("ascii").splitlines()
+    except UnicodeDecodeError:
+        raise RuntimeError("SHA256SUMS phải dùng bảng mã ASCII.") from None
+
+    digests: dict[str, str] = {}
+    for line in lines:
+        match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](\S+)", line)
+        if match is None:
+            raise RuntimeError("SHA256SUMS có dòng sai định dạng.")
+        digest, name = match.groups()
+        if name in digests:
+            raise RuntimeError("SHA256SUMS có tên asset trùng.")
+        digests[name] = digest.lower()
+    if not hmac.compare_digest(digests.get(binary_name, ""), expected_sha256):
+        raise RuntimeError("SHA256SUMS không khớp checksum tin cậy của bridge.")
+
+
+def _download_bridge(target_path: Path, *, verify_manifest: bool = False) -> None:
     import logging
     import stat
 
@@ -498,38 +612,22 @@ def _download_bridge(target_path: Path) -> None:
         for redirect in [*getattr(resp, "history", []), resp]:
             _validate_https_download_url(str(redirect.url))
         release_payload = resp.json()
-        if release_payload.get("tag_name") != release_tag:
+        if (
+            not isinstance(release_payload, dict)
+            or release_payload.get("tag_name") != release_tag
+        ):
             raise RuntimeError("GitHub API trả về release tag không khớp package.")
-        assets = release_payload.get("assets", [])
-        download_url = None
-        github_digest = None
-        for asset in assets:
-            if isinstance(asset, dict) and asset.get("name") == binary_name:
-                download_url = asset.get("browser_download_url")
-                github_digest = asset.get("digest")
-                break
-
-        if not download_url:
-            raise RuntimeError(
-                f"Không tìm thấy {binary_name} trên release {release_tag}."
-            )
-
-        parsed_url = urlparse(download_url)
-        _validate_https_download_url(download_url)
-        if (parsed_url.hostname or "").lower() != "github.com":
-            raise RuntimeError("GitHub API trả về asset URL không chính thức.")
-        expected_path = (
-            f"/{_BRIDGE_RELEASE_REPOSITORY}/releases/download/"
-            f"{release_tag}/{binary_name}"
-        )
-        if unquote(parsed_url.path) != expected_path:
-            raise RuntimeError("GitHub API trả về asset ngoài release đã pin.")
+        assets = release_payload.get("assets")
+        download_url, github_digest = _release_asset(assets, release_tag, binary_name)
         if github_digest:
-            github_sha256 = str(github_digest).lower().removeprefix("sha256:")
+            github_sha256 = github_digest.lower().removeprefix("sha256:")
             if not hmac.compare_digest(github_sha256, expected_sha256):
                 raise RuntimeError(
                     "Digest trên GitHub Release không khớp checksum trong package."
                 )
+        if verify_manifest:
+            manifest_url, _ = _release_asset(assets, release_tag, "SHA256SUMS")
+            _verify_release_manifest(manifest_url, binary_name, expected_sha256)
 
         target_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if os.name != "nt":
@@ -585,6 +683,14 @@ def _download_bridge(target_path: Path) -> None:
                 os.close(directory_fd)
 
         logger.info(f"Đã tải thành công bridge E2EE vào {target_path}")
+    except httpx.HTTPStatusError as error:
+        raise RuntimeError(
+            f"GitHub trả HTTP {error.response.status_code} khi tải bridge."
+        ) from None
+    except httpx.HTTPError as error:
+        raise RuntimeError(
+            f"Lỗi kết nối khi tải bridge ({type(error).__name__})."
+        ) from None
     except Exception as error:
         raise RuntimeError(f"Lỗi khi tải tự động bridge E2EE: {error}") from error
     finally:
@@ -593,20 +699,13 @@ def _download_bridge(target_path: Path) -> None:
 
 
 def _resolve_binary() -> Path:
-    override = os.environ.get("FBCHAT_E2EE_BIN")
-    candidate = Path(override) if override else _default_binary_path()
-    source_checkout = _is_source_checkout()
-    if (
-        candidate.exists()
-        and not override
-        and source_checkout
-        and _source_bridge_is_stale(candidate)
-    ):
+    candidate, source = _bridge_binary_for_use()
+    if candidate.exists() and source == "source" and _source_bridge_is_stale(candidate):
         raise RuntimeError(
             f"Bridge E2EE tại {candidate} cũ hơn mã nguồn. Dừng bot và build lại: "
             f"cd bridge-e2ee && go build -trimpath -o ../build/{candidate.name} ."
         )
-    if candidate.exists() and not override and not source_checkout:
+    if candidate.exists() and source == "cache":
         try:
             _verify_managed_binary(candidate)
         except Exception as error:
@@ -617,7 +716,7 @@ def _resolve_binary() -> Path:
             )
             candidate.unlink()
     if not candidate.exists():
-        if override:
+        if source == "override":
             raise FileNotFoundError(
                 f"Không tìm thấy bridge binary tại {candidate} (do FBCHAT_E2EE_BIN chỉ định)."
             )
@@ -769,6 +868,9 @@ class _BridgeProcess:
     MAX_EVENT_QUEUE_SIZE: int = 1000
     MAX_STDERR_LINE_BYTES: int = 64 * 1024
     STDERR_READ_CHUNK_BYTES: int = 4 * 1024
+    _account_transport: AccountTransport | None = None
+    _metrics: BotMetrics | None = None
+    _send_permitted: Callable[[], bool] | None = None
 
     def __init__(
         self,
@@ -812,6 +914,7 @@ class _BridgeProcess:
         self._client_initialized = False
         self._new_client_started = False
         self._memory_only_e2ee = False
+        self._account_transport = current_account_transport()
 
         self._spawn()
 
@@ -828,6 +931,13 @@ class _BridgeProcess:
         Counter cùng log lũy thừa hai tạo telemetry mà không lộ payload hoặc
         tự biến một đợt event storm thành log storm.
         """
+        if self._account_transport is not None and event.get("type") == "disconnected":
+            data = event.get("data")
+            if isinstance(data, dict) and data.get("failureCode") in (
+                "auth_failed",
+                "checkpoint_required",
+            ):
+                self._account_transport._require_auth()
         dropped = False
         with self._event_queue_lock:
             while True:
@@ -843,6 +953,8 @@ class _BridgeProcess:
                     dropped = True
             dropped_count = self._dropped_event_count
 
+        if dropped and self._metrics is not None:
+            self._metrics._dropped_event()
         if dropped and dropped_count & (dropped_count - 1) == 0:
             _safe_print(
                 "[bridge] event queue full; dropped "
@@ -1236,7 +1348,35 @@ class _BridgeProcess:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise BridgeError(f"{method} timed out waiting for bridge availability")
-            return self._call_blocking_impl(method, params, remaining)
+            if (
+                self._send_permitted is not None
+                and method in _MESSAGE_SEND_METHODS
+                and not self._send_permitted()
+            ):
+                raise BridgeError("Account lease no longer permits sending")
+            if self._account_transport is not None:
+                self._account_transport._admit_bridge_rpc(method, params or {})
+            started = time.monotonic()
+            try:
+                result = self._call_blocking_impl(method, params, remaining)
+            except _BridgeConnectionError as error:
+                if self._account_transport is not None and error.failure_code in (
+                    "auth_failed",
+                    "checkpoint_required",
+                ):
+                    self._account_transport._require_auth()
+                raise
+            finally:
+                if self._metrics is not None:
+                    self._metrics._rpc_finished(time.monotonic() - started)
+            if (
+                self._metrics is not None
+                and method in _MESSAGE_SEND_METHODS
+                and result.get("messageId")
+                and result.get("deliveryStatus") != "unknown"
+            ):
+                self._metrics._sent_message()
+            return result
         finally:
             with self._rpc_condition:
                 self._active_rpc_calls -= 1
@@ -1489,9 +1629,11 @@ class _BridgeProcess:
         policy: ReconnectPolicy | None,
         on_retry: Callable[[str, int, float], None] | None,
     ) -> dict[str, Any]:
-        self._run_startup_phase_with_retry(
+        contract = self._run_startup_phase_with_retry(
             "contract", self._validate_contract, policy=policy, on_retry=on_retry
         )
+        if connect_cfg.get("proxy") and "accountProxy" not in contract["capabilities"]:
+            raise BridgeError("Bridge chưa hỗ trợ proxy theo tài khoản.")
         self._memory_only_e2ee = bool(
             enable_e2ee and connect_cfg.get("e2eeMemoryOnly") is True
         )
@@ -1616,6 +1758,11 @@ class _BridgeProcess:
                 not self._enable_e2ee or status.get("e2eeConnected") is True
             )
             raw_failure_code = status.get("failureCode")
+            if self._account_transport is not None and raw_failure_code in (
+                "auth_failed",
+                "checkpoint_required",
+            ):
+                self._account_transport._require_auth()
             failure_code = (
                 raw_failure_code
                 if isinstance(raw_failure_code, str)
@@ -2053,6 +2200,9 @@ class listeningE2EEEvent:
 
     _RECENT_MESSAGE_TTL = 10 * 60.0
     _MAX_RECENT_MESSAGE_KEYS = 2048
+    _proxy: str | None = None
+    _metrics: BotMetrics | None = None
+    _send_permitted: Callable[[], bool] | None = None
 
     def __init__(
         self,
@@ -2066,6 +2216,8 @@ class listeningE2EEEvent:
         debug_errors: bool = False,
         reconnect_policy: ReconnectPolicy | None = None,
         on_connection_state: Callable[[dict[str, Any]], None] | None = None,
+        proxy: str | None = None,
+        metrics: BotMetrics | None = None,
     ) -> None:
         self.dataFB = dataFB
         self.log_level = log_level
@@ -2074,6 +2226,8 @@ class listeningE2EEEvent:
         self.enable_e2ee = enable_e2ee
         self.debug_errors = debug_errors
         self._binary_path_override = binary_path
+        self._proxy = normalize_proxy(proxy)
+        self._metrics = metrics
         if reconnect_policy is not None and not isinstance(
             reconnect_policy, ReconnectPolicy
         ):
@@ -2147,6 +2301,9 @@ class listeningE2EEEvent:
             attempt=attempt,
             next_retry_in=next_retry_in,
         )
+        if self._metrics is not None:
+            status = self._connection_tracker.snapshot()
+            self._metrics._connection_changed(status["state"], status["attempt"])
 
     def get_last_seq_id(self):
         self.lastSeqID = self.fbt.get("last_seq_id")
@@ -2267,6 +2424,8 @@ class listeningE2EEEvent:
                 log_stderr=self.debug_errors,
                 reconnect_policy=self.reconnect_policy,
             )
+            bridge._metrics = self._metrics
+            bridge._send_permitted = self._send_permitted
             with self._lifecycle_lock:
                 if self._stop.is_set():
                     raise BridgeError("listener stopped during bridge startup")
@@ -2280,6 +2439,8 @@ class listeningE2EEEvent:
             }
             if self.device_path:
                 cfg["devicePath"] = self.device_path
+            if self._proxy is not None:
+                cfg["proxy"] = self._proxy
 
             bridge.connect_client(
                 cfg,
@@ -2561,6 +2722,8 @@ class listeningE2EEEvent:
 
         if etype in {"message", "e2eeMessage"} and self._is_duplicate_message(data):
             return
+        if etype in {"message", "e2eeMessage"} and self._metrics is not None:
+            self._metrics._received_message()
 
         if etype == "message":
             self._populate_regular(data)

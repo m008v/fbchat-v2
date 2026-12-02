@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fbchat-v2"
-version = "2.3.5"
+version = "3.0.0"
 description = "Async-first, account-based Python library for the unofficial Facebook Messenger API with E2EE support."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -25,7 +25,7 @@ keywords = [
     "chatbot",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
@@ -41,15 +41,18 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "httpx>=0.27.0",
-    "requests>=2.32.0",
+    "httpx[http2]>=0.27.0",
+    "h2>=4.4.1",
     "paho-mqtt>=1.6.1",
     "pyotp>=2.9.0",
 ]
 
+[project.scripts]
+fbchat = "fbchat_v2.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/m008v/fbchat-v2"
-Documentation = "https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md"
+Documentation = "https://m008v.github.io/fbchat-v2/"
 Repository = "https://github.com/m008v/fbchat-v2"
 Issues = "https://github.com/m008v/fbchat-v2/issues"
 Changelog = "https://github.com/m008v/fbchat-v2/blob/main/CHANGELOG.md"
@@ -57,6 +60,10 @@ Telegram = "https://t.me/MinhHuyDev"
 
 [project.optional-dependencies]
 e2ee = []
+socks = ["httpx[socks]>=0.27.0"]
+encrypted-storage = ["cryptography>=50.0.0"]
+redis-storage = ["cryptography>=50.0.0", "redis>=6.4.0"]
+webhook = ["aiohttp>=3.14.5"]
 dev = [
     "build>=1.2.0",
     "twine>=5.0.0",
@@ -65,6 +72,11 @@ dev = [
     "black",
     "mypy>=1.11.0",
     "ruff>=0.4.0",
+    "httpx[socks]>=0.27.0",
+    "cryptography>=50.0.0",
+    "redis>=6.4.0",
+    "fakeredis>=2.30.0",
+    "aiohttp>=3.14.5",
 ]
 
 [tool.hatch.build.hooks.custom]

@@ -14,13 +14,15 @@ import sys
 import tarfile
 import unicodedata
 import zipfile
+from configparser import ConfigParser
 from email.parser import Parser
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path, PurePosixPath
 
 DISTIBUTION_NAME = "fbchat-v2"
-EXPECTED_VERSION = "2.3.5"
+EXPECTED_VERSION = "3.0.0"
 PACKAGE_NAMES = ("fbchat_v2",)
+CLI_ENTRYPOINT = "fbchat_v2.cli:main"
 _SYNC_MODULE_NAME = (
     f"{__package__}.sync_canonical_package" if __package__ else "sync_canonical_package"
 )
@@ -30,6 +32,7 @@ WHEEL_DIST_INFO_ROOT = f"fbchat_v2-{EXPECTED_VERSION}.dist-info"
 ALLOWED_WHEEL_MEMBERS = REQUIRED_WHEEL_MEMBERS | {
     f"{WHEEL_DIST_INFO_ROOT}/METADATA",
     f"{WHEEL_DIST_INFO_ROOT}/WHEEL",
+    f"{WHEEL_DIST_INFO_ROOT}/entry_points.txt",
     f"{WHEEL_DIST_INFO_ROOT}/RECORD",
     f"{WHEEL_DIST_INFO_ROOT}/licenses/LICENSE",
 }
@@ -180,6 +183,11 @@ def verify_wheel(wheel_path: Path) -> None:
         metadata = Parser().parsestr(
             archive.read(metadata_path).decode("utf-8", errors="strict")
         )
+        script_path = f"{WHEEL_DIST_INFO_ROOT}/entry_points.txt"
+        scripts = ConfigParser(interpolation=None)
+        scripts.read_string(archive.read(script_path).decode("utf-8", errors="strict"))
+        if scripts.get("console_scripts", "fbchat", fallback="") != CLI_ENTRYPOINT:
+            raise RuntimeError("Wheel thiếu console script fbchat đúng entrypoint.")
         _verify_wheel_record(archive, members)
 
     if metadata.get_all("Name", []) != [DISTIBUTION_NAME]:
@@ -262,17 +270,32 @@ def verify_imports() -> None:
         raise RuntimeError("Không import được đầy đủ package công khai")
 
     try:
-        installed_version = version(DISTIBUTION_NAME)
+        installed = distribution(DISTIBUTION_NAME)
     except PackageNotFoundError as exc:
         raise RuntimeError(f"Chưa cài distribution {DISTIBUTION_NAME}") from exc
-    if installed_version != EXPECTED_VERSION:
+    if installed.version != EXPECTED_VERSION:
         raise RuntimeError(
-            f"Version đã cài không đúng: {installed_version!r} != {EXPECTED_VERSION!r}"
+            f"Version đã cài không đúng: {installed.version!r} != {EXPECTED_VERSION!r}"
         )
+    console_scripts = tuple(
+        installed.entry_points.select(group="console_scripts", name="fbchat")
+    )
+    if (
+        len(console_scripts) != 1
+        or console_scripts[0].value != CLI_ENTRYPOINT
+        or not callable(console_scripts[0].load())
+    ):
+        raise RuntimeError("Console script fbchat đã cài không đúng entrypoint.")
 
     public_package = importlib.import_module("fbchat_v2")
     for export in (
         "dataGetHome",
+        "MessengerBot",
+        "BotManager",
+        "BotMetrics",
+        "AccountTransport",
+        "EncryptedFileSessionStorage",
+        "RedisSessionStorage",
         "listeningEvent",
         "listeningE2EEEvent",
         "BridgeActions",

@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = (
     "docs/getting-started/quickstart.md",
+    "docs/getting-started/operations.md",
     "docs/messaging/standard.md",
     "docs/messaging/e2ee.md",
     "docs/features/facebook-actions.md",
@@ -19,6 +20,7 @@ PAGES = (
 )
 FENCES = re.compile(r"```([^\n]*)\n(.*?)```", re.DOTALL)
 MAIN_URL = "https://github.com/m008v/fbchat-v2/blob/main/"
+DOCS_WEBSITE = "https://m008v.github.io/fbchat-v2/"
 
 
 def _anchors(text: str) -> set[str]:
@@ -55,10 +57,10 @@ def _check_links(source: Path, *, docs_only: bool = False) -> None:
             ), (source, target)
 
 
-def test_documentation_has_five_topic_pages() -> None:
+def test_documentation_has_expected_topic_pages_and_public_metadata() -> None:
     assert not (ROOT / "DOCS.md").exists()
     assert set(ROOT.joinpath("docs").rglob("*.md")) == {ROOT / p for p in PAGES}
-    assert f'Documentation = "{MAIN_URL}{PAGES[0]}"' in (
+    assert f'Documentation = "{DOCS_WEBSITE}"' in (
         ROOT / "pyproject.toml"
     ).read_text(encoding="utf-8")
 
@@ -79,6 +81,7 @@ def test_readmes_link_to_existing_topic_pages() -> None:
         source = ROOT / name
         _check_links(source, docs_only=True)
         text = source.read_text(encoding="utf-8")
+        assert DOCS_WEBSITE in text
         assert all(MAIN_URL + page in text for page in PAGES)
     entrypoints = [
         ROOT / "CLAUDE.md",

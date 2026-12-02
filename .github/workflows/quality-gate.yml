@@ -141,6 +141,32 @@ jobs:
           .venv-sdist/bin/python -m pip install --disable-pip-version-check "$sdist_path"
           .venv-sdist/bin/python scripts/verify_distribution.py "$sdist_path"
 
+  docker-smoke:
+    name: Docker CLI and bridge smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source and bridge submodule
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.checkout_ref }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Validate and build Compose image
+        run: |
+          docker compose config --quiet
+          docker compose build bot
+      - name: Verify bundled bridge and persistent session storage
+        shell: bash
+        run: |
+          docker compose run --rm -T bot fbchat bridge install
+          docker compose run --rm -T bot python -c \
+            'import json, os, subprocess; from fbchat_v2 import __version__; assert os.getuid() != 0; request = json.dumps({"id": 1, "method": "hello"}) + "\n"; result = subprocess.run([os.environ["FBCHAT_E2EE_BIN"]], input=request, capture_output=True, text=True, check=True, timeout=10); data = json.loads(result.stdout)["data"]; assert data["bridgeVersion"] == __version__; assert "accountProxy" in data["capabilities"]'
+          docker compose run --rm -T bot python -c \
+            'from fbchat_v2._core._session_config import open_session_storage; open_session_storage(create_key=True).save("fixture-session")'
+          docker compose run --rm -T bot python -c \
+            'from fbchat_v2._core._session_config import open_session_storage; assert open_session_storage().load() == "fixture-session"'
+
   go-quality:
     name: Go tests, vet, and race detector
     runs-on: ubuntu-24.04
@@ -222,4 +248,4 @@ jobs:
           BRIDGE_BINARY: build/fbchat-bridge-e2ee${{ matrix.suffix }}
         run: >-
           python scripts/smoke_bridge_rpc.py "$BRIDGE_BINARY"
-          --expected-version "2.3.5"
+          --expected-version "3.0.0"

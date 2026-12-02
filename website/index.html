@@ -180,7 +180,7 @@
       </nav>
 <div class="sidebar__footer">
 <a href="https://github.com/m008v/fbchat-v2/blob/main/README_EN.md" rel="noopener" target="_blank">English README ↗</a>
-<a href="https://github.com/m008v/fbchat-v2/blob/main/DOCS.md" rel="noopener" target="_blank">Markdown docs ↗</a>
+<a href="https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md" rel="noopener" target="_blank">Markdown docs ↗</a>
 </div>
 </aside>
 <main class="main" id="main-content">
@@ -1057,17 +1057,25 @@ await _addAdmin.func(
 <h2><span class="vi">Bot mẫu <code>src/main.py</code></span><span class="en">Example Bot <code>src/main.py</code></span></h2>
 <p><span class="vi">Bot mẫu minh họa vòng đời ứng dụng và không được thiết kế như một framework hoàn chỉnh cho môi trường production. Ví dụ thể hiện cách kết hợp storage, session, HTTP client, hàng đợi E2EE, bộ định tuyến lệnh và quy trình kết thúc ứng dụng.</span><span class="en">The example bot illustrates the application lifecycle and is not designed as a complete framework for production environments. The example shows how to combine storage, session, HTTP client, E2EE queue, command router and the application teardown process.</span></p>
 </header>
-<h3><span class="vi">Cấu hình cục bộ</span><span class="en">Local configuration</span></h3>
+<h3><span class="vi">Khởi tạo bot với CLI từ v3.0</span><span class="en">Create a bot with the v3.0 CLI</span></h3>
+<pre data-lang="bash"><code>python -m pip install "fbchat-v2[encrypted-storage]"
+fbchat init my-bot
+cd my-bot
+fbchat bridge install
+fbchat login
+fbchat doctor
+python bot.py</code></pre>
+<p><span class="vi">Dùng <code>MessengerBot</code> cho từng tài khoản và <code>BotManager</code> để chạy nhiều tài khoản. Extra <code>webhook</code> có metrics, health và nhận reply ký HMAC. <a href="https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/operations.md" rel="noopener" target="_blank">Hướng dẫn vận hành →</a></span><span class="en">Use <code>MessengerBot</code> for one account and <code>BotManager</code> for an account pool. The <code>webhook</code> extra includes metrics, health, and HMAC-signed replies. <a href="https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/operations.md" rel="noopener" target="_blank">Operations guide →</a></span></p>
+<h3><span class="vi">Cấu hình bot mẫu từ source</span><span class="en">Configure the source example bot</span></h3>
 <pre data-lang="json"><code>{
   "botName": "fbchat-v2 demo bot",
   "prefix": "/",
-  "cookies": "c_user=...; xs=...; fr=...; datr=...;",
   "admins": ["100012345678"],
   "version": "0.0.1"
 }</code></pre>
 <div class="step-list">
-<div class="step"><span>1</span><div><strong><span class="vi">Đọc và kiểm tra cấu hình</span><span class="en">Read and validate configuration</span></strong><p><span class="vi">Kiểm tra prefix, danh sách quản trị viên và cookie cục bộ.</span><span class="en">Check prefix, admin list and local cookies.</span></p></div></div>
-<div class="step"><span>2</span><div><strong><span class="vi">Khởi tạo phiên</span><span class="en">Initialize session</span></strong><p><span class="vi">Sử dụng</span><span class="en">Use</span> <code>FileSessionStorage</code> <span class="vi">và</span><span class="en">and</span> <code>await dataGetHome()</code>.</p></div></div>
+<div class="step"><span>1</span><div><strong><span class="vi">Đọc và kiểm tra cấu hình</span><span class="en">Read and validate configuration</span></strong><p><span class="vi">Kiểm tra prefix và danh sách quản trị viên. Cấp cookie qua <code>FB_COOKIES</code> hoặc dùng kho phiên mã hóa.</span><span class="en">Check the prefix and admin list. Supply cookies from <code>FB_COOKIES</code> or use encrypted session storage.</span></p></div></div>
+<div class="step"><span>2</span><div><strong><span class="vi">Khởi tạo phiên</span><span class="en">Initialize session</span></strong><p><span class="vi">Sử dụng</span><span class="en">Use</span> <code>EncryptedFileSessionStorage</code> <span class="vi">và</span><span class="en">and</span> <code>await dataGetHome()</code>.</p></div></div>
 <div class="step"><span>3</span><div><strong><span class="vi">Mở nhóm kết nối HTTP</span><span class="en">Open HTTP connection pool</span></strong><p><span class="vi">Tạo một <code>httpx.AsyncClient</code> dùng chung cho các lệnh HTTP.</span><span class="en">Create a shared <code>httpx.AsyncClient</code> for HTTP commands.</span></p></div></div>
 <div class="step"><span>4</span><div><strong><span class="vi">Khởi động task E2EE</span><span class="en">Start E2EE task</span></strong><p><span class="vi">Callback chuyển sự kiện vào hàng đợi theo cách an toàn giữa các luồng.</span><span class="en">Callback pushes events into the queue in a thread-safe manner.</span></p></div></div>
 <div class="step"><span>5</span><div><strong><span class="vi">Phân phối lệnh</span><span class="en">Command dispatching</span></strong><p><span class="vi">Loại message ID trùng lặp, bỏ qua tin nhắn do bot gửi và kiểm tra prefix.</span><span class="en">Filter duplicate message IDs, ignore messages sent by bot and check prefix.</span></p></div></div>
@@ -1340,7 +1348,7 @@ python scripts/verify_distribution.py \
 <li><span class="vi">Commit dùng conventional format có scope, ví dụ <code>docs(website): document v2.3 operations</code>.</span><span class="en">Commit using conventional format with scope, e.g. <code>docs(website): document v2.3 operations</code>.</span></li>
 </ul>
 <div class="next-links">
-<a href="https://github.com/m008v/fbchat-v2/blob/main/DOCS.md" rel="noopener" target="_blank"><small><span class="vi">ĐỌC TIẾP</span><span class="en">READ NEXT</span></small><strong><span class="vi">API Markdown đầy đủ →</span><span class="en">Full Markdown API →</span></strong></a>
+<a href="https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md" rel="noopener" target="_blank"><small><span class="vi">ĐỌC TIẾP</span><span class="en">READ NEXT</span></small><strong><span class="vi">Hướng dẫn Markdown →</span><span class="en">Markdown quickstart →</span></strong></a>
 <a href="https://github.com/m008v/fbchat-v2/blob/main/FLOWCHART.md" rel="noopener" target="_blank"><small><span class="vi">KIẾN TRÚC</span><span class="en">ARCHITECTURE</span></small><strong>Runtime flowchart →</strong></a>
 <a href="https://github.com/m008v/fbchat-v2/issues" rel="noopener" target="_blank"><small><span class="vi">HỖ TRỢ</span><span class="en">SUPPORT</span></small><strong><span class="vi">Mở GitHub issue →</span><span class="en">Open GitHub issue →</span></strong></a>
 </div>

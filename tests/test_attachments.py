@@ -146,7 +146,7 @@ def test_to_send_attachment_type(mime_type, send_type):
     assert _to_send_attachment_type(mime_type) == send_type
 
 
-@patch("requests.post")
+@patch("httpx.Client.post")
 def test_attachments_func(mock_post, mock_dataFB, tmp_path):
     dummy_file = tmp_path / "test.jpg"
     dummy_file.write_bytes(b"dummy_content")
@@ -164,7 +164,7 @@ def test_attachments_func(mock_post, mock_dataFB, tmp_path):
 
 
 @pytest.mark.asyncio
-@patch("requests.post")
+@patch("httpx.AsyncClient.post")
 async def test_attachments_func_awaitable(mock_post_async, mock_dataFB, tmp_path):
     dummy_file = tmp_path / "test.jpg"
     dummy_file.write_bytes(b"dummy_content")
@@ -178,4 +178,6 @@ async def test_attachments_func_awaitable(mock_post_async, mock_dataFB, tmp_path
     assert res is not None
     assert res["attachmentID"] == 123
     assert res["typeAttachment"] == "image"
-    mock_post_async.assert_called_once()
+    mock_post_async.assert_awaited_once()
+    files = mock_post_async.call_args.kwargs["files"]
+    assert files["upload_0"][1].closed

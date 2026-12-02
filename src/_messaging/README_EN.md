@@ -81,9 +81,8 @@ Main dependencies:
 
 | Package | Used for |
 |---|---|
-| `httpx` | Sending, uploads with a supplied client, reactions, unsend, and message requests |
+| `httpx` | Sending, uploads, reactions, unsend, and message requests |
 | `paho-mqtt` | Regular listener and LS tasks |
-| `requests` | Legacy uploads when no async client is supplied |
 
 ### E2EE bridge
 

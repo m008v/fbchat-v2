@@ -46,6 +46,7 @@ import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from _core._traffic import TransportError
 from _messaging._listening_e2ee import (
     BridgeError,
     DELIVERY_STATUS_UNKNOWN,
@@ -323,6 +324,16 @@ class api:
                 "payload": {
                     "error-decription": str(exc),
                     "error-code": "bridge_error",
+                },
+            }
+            return self.results
+        except TransportError as exc:
+            self.results = {
+                "error": 1,
+                "payload": {
+                    "error-decription": str(exc),
+                    "error-code": exc.reason,
+                    "retry_after": exc.retry_after,
                 },
             }
             return self.results

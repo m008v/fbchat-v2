@@ -317,6 +317,28 @@ def test_load_config_defaults_to_redacted_logging(
     config = sample_main.load_config()
     assert config["log_message_content"] is False
     assert config["debug_errors"] is False
+    assert "cookies" not in config
+
+
+@pytest.mark.asyncio
+async def test_sample_bot_requires_session_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        sample_main, "load_config", lambda: {"cookies": "c_user=101; xs=fixture;"}
+    )
+    for name in ("FB_COOKIES", "FB_SESSION_KEY", "FB_SESSION_FILE"):
+        monkeypatch.delenv(name, raising=False)
+
+    async def unexpected_bootstrap(*args: object, **kwargs: object) -> None:
+        pytest.fail("Không được dùng cookie từ JSON để kết nối.")
+
+    monkeypatch.setattr(sample_main, "dataGetHome", unexpected_bootstrap)
+    with pytest.raises(RuntimeError, match="FB_COOKIES"):
+        await sample_main.main()
+    monkeypatch.setenv("FB_SESSION_FILE", "unused.enc")
+    with pytest.raises(RuntimeError, match="FB_SESSION_KEY"):
+        await sample_main.main()
 
 
 @pytest.mark.asyncio

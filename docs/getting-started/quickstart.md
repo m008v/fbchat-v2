@@ -4,24 +4,77 @@
 
 Trong trang này:
 
+- [Khởi động E2EE với fbchat](#khởi-động-e2ee-với-fbchat)
+- [Chạy bot E2EE qua Docker Compose](#chạy-bot-e2ee-qua-docker-compose)
 - [Cài package và kiểm tra session](#cài-package-và-kiểm-tra-session)
 - [Làm việc với source](#làm-việc-với-source)
 - [Tạo session và `dataFB`](#tạo-session-và-datafb)
 - [Chọn bot mẫu](#chọn-bot-mẫu)
 - [Bot mẫu `src/main.py`](#bot-mẫu-srcmainpy)
 - [Session storage](#session-storage)
+- [Chạy bot dài hạn](#chạy-bot-dài-hạn)
 
-Dùng Python 3.10 trở lên. Các ví dụ bên dưới dùng `fbchat-v2==2.3.5`.
+Dùng Python 3.10 trở lên. Các ví dụ bên dưới dùng `fbchat-v2==3.0.0`.
 Đây là API Facebook không chính thức; endpoint, token HTML, GraphQL `doc_id`,
 payload MQTT và protocol E2EE có thể đổi mà không báo trước.
 
 Cookie, mật khẩu, access token, TOTP secret và toàn bộ `dataFB` là thông tin
 nhạy cảm. Không đưa chúng vào issue, log, dữ liệu test hoặc commit Git.
 
+## Khởi động E2EE với fbchat
+
+Chạy các lệnh sau với bản phát hành có CLI và extra mã hóa.
+
+```bash
+python -m pip install "fbchat-v2[encrypted-storage]"
+fbchat init my-bot
+cd my-bot
+fbchat bridge install
+fbchat login
+fbchat doctor
+python bot.py
+```
+
+`fbchat bridge install` tự chọn asset theo hệ điều hành và kiến trúc. Lần tải
+đầu đối chiếu `SHA256SUMS` của tag cùng phiên bản với checksum trong package
+rồi kiểm tra binary trước khi đặt vào cache. Có sẵn Linux và macOS AMD64/ARM64,
+cùng Windows AMD64. Checkout source cần tự build bridge hoặc cấp
+`FBCHAT_E2EE_SHA256` từ nguồn tin cậy để tải asset release.
+
+`fbchat login` hỏi mật khẩu và chỉ hỏi mã OTP khi Facebook yêu cầu 2FA.
+Phiên lưu ở `.state/session.enc`. Khi chưa cấp `FB_SESSION_KEY`, CLI tạo khóa
+riêng và lưu với quyền chỉ người dùng trong thư mục cấu hình của họ. Có thể
+dùng `FB_SESSION_FILE` để chọn file phiên. Khi đổi đường dẫn, cấp lại giá trị
+khóa qua `FB_SESSION_KEY` hoặc đăng nhập lại ở đường dẫn mới.
+
+`fbchat doctor` kiểm tra Python, SHA-256 của bridge, HTTPS tới Facebook và
+hiệu lực của phiên đang lưu. Nếu dùng binary tự build qua `FBCHAT_E2EE_BIN`,
+cấp `FBCHAT_E2EE_SHA256` tương ứng để Doctor xác minh.
+Đặt `FB_CHAT_JID` bằng JID hội thoại của bạn để bot trả lời `/ping`.
+
+## Chạy bot E2EE qua Docker Compose
+
+Chạy các lệnh sau từ thư mục gốc của checkout.
+
+```bash
+git submodule update --init --recursive bridge-e2ee/meta
+docker compose build
+docker compose run --rm bot fbchat login
+docker compose run --rm bot fbchat doctor
+docker compose up -d
+docker compose logs -f bot
+```
+
+Image đóng gói CLI, bot mẫu và Go bridge cùng phiên bản. Container chạy bằng
+user riêng và dùng hai volume để giữ file phiên mã hóa và khóa sau khi tạo lại
+container. Compose nhận `FB_CHAT_JID` và `FB_HTTP_PROXY` từ môi trường hoặc
+file `.env` cục bộ. Đặt `FB_CHAT_JID` trước `docker compose up -d` để bật
+trả lời `/ping` trong đúng hội thoại đó.
+
 ## Cài package và kiểm tra session
 
 ```bash
-python -m pip install "fbchat-v2==2.3.5"
+python -m pip install "fbchat-v2==3.0.0"
 ```
 
 Đặt cookie vào biến môi trường `FB_COOKIES` trên máy của bạn. Trong PowerShell:
@@ -55,6 +108,9 @@ Sau khi có session, xem [gửi và nhận tin thường](../messaging/standard.
 HTTP API và Python MQTT thường không cần Go. Cuộc trò chuyện E2EE cần
 [bridge Go cùng phiên bản](../messaging/e2ee.md); bot mẫu `src/main.py` cũng bắt buộc E2EE.
 
+Xem [vận hành bot và kết nối webhook](operations.md) để quản lý nhiều tài khoản,
+thu thập metrics và nhận reply qua REST.
+
 Các ví dụ ngắn ở các trang còn lại dùng lại `data_fb` từ bước tạo session.
 Đặt những lệnh có `await` trong coroutine của ứng dụng. Không chạy các ví dụ
 xóa bài, block user hoặc đổi admin trên dữ liệu thật nếu chưa kiểm tra ID.
@@ -78,6 +134,7 @@ python scripts/verify_distribution.py
 
 Sau khi cài ở chế độ editable, các script trong virtual environment có thể import `fbchat_v2`.
 Không cần đặt `PYTHONPATH=src` hoặc thêm prefix `src.` vào import.
+Để cài CLI từ checkout chỉ với extra mã hóa, dùng `python -m pip install -e ".[encrypted-storage]"`.
 
 Sửa thư viện trong `src/_core`, `src/_features` và `src/_messaging`. Khi cài hoặc
 build, package `fbchat_v2` được sinh vào `build/fbchat_v2`; thư mục này không
@@ -100,7 +157,7 @@ API:
 ```python
 async def dataGetHome(
     setCookies: str | None = None,
-    storage: SessionStorage | None = None,
+    storage: SessionStorage | RedisSessionStorage | None = None,
 ) -> dict[str, Any] | None:
     ...
 ```
@@ -130,7 +187,7 @@ if data_fb is None:
 }
 ```
 
-Các trường bắt buộc là `fb_dtsg`, `jazoest`, `sessionID`, `FacebookID` và `clientRevision`. `FacebookID` phải là chuỗi số. Nếu thiếu cookie, request HTTP lỗi hoặc HTML không còn token cần thiết, hàm trả `None` và in chẩn đoán ngắn, không chứa cookie.
+Các trường bắt buộc là `fb_dtsg`, `jazoest`, `sessionID`, `FacebookID` và `clientRevision`. `FacebookID` phải là chuỗi số. Nếu thiếu cookie hoặc HTML thiếu token, hàm trả `None`. Với `AccountTransport`, các lỗi như checkpoint và rate limit được trả qua `TransportError`. Kho mã hóa báo `SessionStorageError` khi có lỗi đọc, ghi hoặc giải mã.
 
 ### Không log `dataFB`
 
@@ -165,9 +222,9 @@ Chạy các lệnh sau từ thư mục gốc repo, sau khi đã cài editable �
 python src/main.py
 ```
 
-Lần đầu, bot tạo `src/config.json` nếu chưa có và yêu cầu bạn điền cookie.
-Điền cấu hình theo ví dụ bên dưới rồi chạy lại lệnh. Cần bridge E2EE cùng
-phiên bản; xem [cách tìm hoặc build binary](../messaging/e2ee.md#tìm-binary-bridge).
+Lần đầu, bot tạo `src/config.json` nếu chưa có. Cấp cookie qua secret môi trường
+`FB_COOKIES` hoặc mở [kho phiên mã hóa](#chạy-bot-dài-hạn) đã lưu.
+Bot cần [bridge E2EE cùng phiên bản](../messaging/e2ee.md#tìm-binary-bridge).
 
 Bot mẫu minh họa cách khởi động, nhận tin và dừng listener. Đây không phải framework bot để dùng nguyên trạng khi triển khai.
 
@@ -178,29 +235,25 @@ Bot mẫu cần Go E2EE bridge và chỉ xử lý lệnh sau khi E2EE sẵn sàn
 ```json
 {
   "prefix": "/",
-  "cookies": "c_user=...; xs=...; fr=...; datr=...;",
   "admins": ["100012345678"],
   "log_message_content": false,
   "debug_errors": false
 }
 ```
 
-Cookie được giữ trong file riêng tư (`0600` trên POSIX hoặc ACL chỉ dành cho
-user hiện tại/SYSTEM trên Windows). Nội dung chat và chi tiết exception bị che
-mặc định; chỉ bật `log_message_content` hoặc `debug_errors` trong môi trường
-debug được kiểm soát.
+Bot giữ file cấu hình ở chế độ `0600` trên POSIX hoặc ACL chỉ dành cho user
+hiện tại và SYSTEM trên Windows.
+Mặc định bot ẩn nội dung chat và chi tiết exception. Hai cờ `log_message_content`
+và `debug_errors` dùng khi cần chẩn đoán.
 
 ### Luồng runtime
 
 1. `load_config()` siết quyền file và validate `prefix`, `admins` cùng hai cờ log.
-2. `FileSessionStorage` đưa cookie vào `await dataGetHome(...)`.
-3. `is_valid_datafb()` kiểm tra token bắt buộc.
-4. Một `httpx.AsyncClient` được dùng lại cho command HTTP.
-5. E2EE listener start thành task.
-6. Callback bridge chuyển event về queue bằng `call_soon_threadsafe`.
-7. Bot bỏ self-message, dedupe message ID và dispatch handler async.
-8. Reply qua bridge theo event nhận được; startup vẫn bắt buộc hoàn tất E2EE.
-9. Shutdown stop bridge, await listener task và đóng HTTP client.
+2. `AccountTransport` mở client. `dataGetHome()` lấy cookie từ biến môi trường
+   hoặc kho đã chọn, rồi nạp token phiên bằng client đó.
+3. Bot chờ E2EE sẵn sàng. Callback bridge đưa event vào queue qua `call_soon_threadsafe`.
+4. Bot bỏ tin của chính mình, lọc trùng theo message ID và trả lời qua bridge.
+5. Khi dừng, bot đóng bridge, chờ listener kết thúc rồi đóng HTTP client.
 
 ### Command có sẵn
 
@@ -218,13 +271,13 @@ debug được kiểm soát.
 
 ## Session storage
 
-Ba class public:
-
 | Class | Mục đích |
 |---|---|
 | `SessionStorage` | Interface `load`, `save`, `clear` |
 | `FileSessionStorage` | Lưu cookie trong một key của file JSON |
 | `EnvSessionStorage` | Đọc và ghi biến môi trường của tiến trình |
+| `EncryptedFileSessionStorage` | Lưu cookie và token phiên trong file Fernet, dành cho một tiến trình |
+| `RedisSessionStorage` | Lưu bản ghi Fernet dùng chung giữa các tiến trình, dùng Redis async |
 
 ### File JSON local
 
@@ -254,6 +307,91 @@ $env:FB_COOKIES = "c_user=...; xs=...; fr=...; datr=...;"
 ```
 
 Biến môi trường giúp giữ thông tin nhạy cảm ngoài mã nguồn, nhưng tiến trình cùng quyền vẫn có thể đọc chúng. Khi triển khai, nên dùng công cụ quản lý secret của nền tảng đang chạy.
+
+## Chạy bot dài hạn
+
+Các API dưới đây có trong source hiện tại. Cài thêm `encrypted-storage` để
+dùng kho file, hoặc `redis-storage` để dùng Redis.
+
+```bash
+python -m pip install -e '.[encrypted-storage]'
+```
+
+Tạo một khóa bằng `cryptography.fernet.Fernet.generate_key()` và lưu khóa vào
+secret `FB_SESSION_KEY`. Giữ cùng khóa khi khởi động lại. Chọn file riêng cho
+từng tài khoản. Từ lần sau, bỏ `FB_COOKIES` để đọc cookie trong kho đã lưu.
+
+```python
+import os
+
+from fbchat_v2 import AccountTransport, EncryptedFileSessionStorage, dataGetHome
+
+store = EncryptedFileSessionStorage(".state/session.enc", key=os.environ["FB_SESSION_KEY"])
+async with AccountTransport(proxy=os.environ.get("FB_HTTP_PROXY") or None):
+    data_fb = await dataGetHome(os.environ.get("FB_COOKIES") or None, storage=store)
+    if data_fb is None:
+        raise RuntimeError("Cần cấu hình cookie cho tài khoản.")
+    # Khởi động bot và chờ listener dừng trong cùng khối async with.
+```
+
+`src/main.py` đọc sẵn `FB_SESSION_KEY` và `FB_HTTP_PROXY`. Dùng
+`FB_SESSION_FILE` cùng khóa mã hóa để đổi đường dẫn mặc định `.state/session.enc`.
+Nếu trước đây dùng trường `cookies` trong JSON, cấp lại cookie qua secret
+`FB_COOKIES` cùng khóa, rồi kiểm tra bot mở được kho sau khi khởi động lại bằng
+khóa. Sau khi xác nhận, xóa trường `cookies` trong cấu hình cũ. Nếu đổi khóa,
+chọn file mới rồi cấp lại cookie hợp lệ.
+
+Chạy một `AccountTransport` cho mỗi tài khoản, trong một event loop. Các API
+HTTP Facebook trong khối dùng chung pool và dùng HTTP/2 nếu máy chủ hỗ trợ.
+`proxy` nhận URL HTTP/HTTPS hoặc `socks5://host:port`. Với SOCKS5, cài thêm extra
+`socks`. Proxy này áp dụng cho HTTP Python. Kết nối riêng của Paho MQTT và Go
+bridge dùng cấu hình của chúng. Trong khối `AccountTransport`, bỏ tham số `client=`
+ở các lệnh dùng `data_fb`.
+
+Khi response báo rõ `fb_dtsg` hoặc CSRF token hết hạn, transport tải lại token
+bằng cookie hiện tại và cập nhật `data_fb`. Các request cùng lúc dùng chung lần
+làm mới. Truy vấn đọc danh sách thread có thể chạy lại một lần. Với lệnh gửi
+và thao tác ghi, caller nhận `session_token_expired`. Cờ `session_refreshed=True`
+báo token mới đã sẵn sàng cho lệnh kế tiếp.
+
+`SendRateLimit` mặc định cho mỗi hội thoại 1 lượt gửi/giây với burst 3. Cả tài
+khoản có 5 lượt/giây với burst 10. Khi hết lượt, đọc `TransportError.retry_after`
+để biết lúc gửi lệnh mới. Sau `429` hoặc `503` có `Retry-After`, transport từ
+chối request HTTP và lệnh gửi qua bridge trong thời gian chờ. Nếu nhận
+`auth_required` qua redirect, phản hồi lỗi hoặc form xác thực, xác thực
+tài khoản rồi mở scope mới với cookie hợp lệ. Với `_send_e2ee.api`, đọc `payload.error-code` và
+`payload.retry_after` trong dict kết quả.
+
+### Dùng Redis giữa các tiến trình
+
+Cài `python -m pip install -e '.[redis-storage]'`. Cấp `FB_REDIS_URL` và
+`FB_SESSION_KEY` từ secret của môi trường chạy. Với Redis qua mạng, dùng TLS và
+ACL giới hạn ở các lệnh cần cho key của ứng dụng.
+
+```python
+import os
+
+from fbchat_v2 import AccountTransport, RedisSessionStorage, dataGetHome
+from redis.asyncio import Redis
+
+async with Redis.from_url(
+    os.environ["FB_REDIS_URL"], socket_timeout=5, socket_connect_timeout=5
+) as redis:
+    store = RedisSessionStorage(redis, name="bot-a", key=os.environ["FB_SESSION_KEY"])
+    async with AccountTransport():
+        data_fb = await dataGetHome(storage=store)
+        if data_fb is None:
+            raise RuntimeError("Cần khởi tạo cookie cho bot-a.")
+        # Khởi động bot ở đây.
+```
+
+Để khởi tạo hoặc đổi cookie, gọi `await store.save(cookie)` từ tiến trình quản
+trị, dùng cùng `name` và khóa trên các replica của tài khoản đó. Redis kiểm tra
+bản ghi trước khi lưu token mới, nên tiến trình cũ sẽ báo lỗi nếu cookie đã được
+thay hoặc xóa. `ttl_seconds` là tùy chọn. Nếu bật TTL, nhớ cấp lại phiên khi bản
+ghi hết hạn. Khóa làm mới token và quota gửi chạy trong từng tiến trình. Dùng
+một listener cho mỗi device E2EE và điều phối quota chung ở ứng dụng nếu nhiều
+replica cùng gửi cho một tài khoản.
 
 Xem [cách dùng asyncio](../recipes/cheatsheet.md#mô-hình-thực-thi-async),
 [HTTP client dùng chung](../recipes/cheatsheet.md#http-transport-và-connection-pool)

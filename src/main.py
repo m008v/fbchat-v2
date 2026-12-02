@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import sys
 import time
 import traceback
@@ -22,7 +23,9 @@ import httpx
 from _core._console import configure_utf8_console
 from _core._permissions import create_private_json_file, set_private_file_permissions
 from _core._session import dataGetHome
-from _core._storage import FileSessionStorage
+from _core._storage import EncryptedFileSessionStorage
+from _core._traffic import TransportError
+from _core._transport import AccountTransport
 from _features._facebook import _search
 from _messaging._bridge_actions import BridgeActions
 from _messaging._listening_e2ee import (
@@ -35,7 +38,6 @@ from _messaging._listening_e2ee import (
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 Handler = Callable[[dict[str, Any], str], Awaitable[None]]
-DEFAULT_HTTP_TIMEOUT = 30.0
 EVENT_QUEUE_MAXSIZE = 1000
 RECENT_MESSAGE_IDS_MAXSIZE = 4096
 SEARCH_QUERY_MIN_LENGTH = 2
@@ -117,7 +119,6 @@ def load_config() -> dict[str, Any]:
     """Đọc config và tạo template an toàn nếu chưa tồn tại."""
     if not CONFIG_PATH.exists():
         template = {
-            "cookies": "PASTE_YOUR_FACEBOOK_COOKIE_HERE",
             "prefix": "/",
             "admins": [],
             "log_message_content": False,
@@ -125,7 +126,8 @@ def load_config() -> dict[str, Any]:
         }
         if _create_private_config(CONFIG_PATH, template):
             raise RuntimeError(
-                f"Đã tạo template riêng tư tại {CONFIG_PATH}. Điền cookies rồi chạy lại."
+                f"Đã tạo template riêng tư tại {CONFIG_PATH}. "
+                "Cấu hình nguồn cookie rồi chạy lại."
             )
 
     _set_private_file_permissions(CONFIG_PATH)
@@ -420,6 +422,13 @@ class SimpleBot:
             return
         try:
             await handler(message, argument)
+        except TransportError as error:
+            retry = (
+                f" Thử lại sau ít nhất {error.retry_after:.1f} giây."
+                if error.retry_after is not None
+                else ""
+            )
+            log("err", f"{error.reason} khi chạy /{command}. {error}{retry}")
         except Exception as error:  # bot không được chết vì một lệnh lỗi
             if self.debug_errors:
                 log(
@@ -598,22 +607,35 @@ class SimpleBot:
 
 async def main() -> None:
     config = load_config()
-    log("boot", "Đang khởi tạo dataFB từ cookie...")
-    dataFB = await dataGetHome(
-        storage=FileSessionStorage(str(CONFIG_PATH), key="cookies")
-    )
-    if not is_valid_datafb(dataFB):
+    key = os.environ.get("FB_SESSION_KEY")
+    cookies = os.environ.get("FB_COOKIES") or None
+    session_file = os.environ.get("FB_SESSION_FILE")
+    if session_file and not key:
+        raise RuntimeError("FB_SESSION_FILE cần khóa mã hóa FB_SESSION_KEY.")
+    if not cookies and not key:
         raise RuntimeError(
-            "Không lấy được dataFB hợp lệ; cookie đã hết hạn hoặc HTML token đã đổi."
+            "Cấp cookie qua FB_COOKIES hoặc mở kho phiên bằng FB_SESSION_KEY."
         )
-    async with httpx.AsyncClient(timeout=DEFAULT_HTTP_TIMEOUT) as http_client:
+    storage = (
+        EncryptedFileSessionStorage(
+            session_file or HERE.parent / ".state" / "session.enc", key=key
+        )
+        if key
+        else None
+    )
+    async with AccountTransport(proxy=os.environ.get("FB_HTTP_PROXY") or None):
+        log("boot", "Đang khởi tạo dataFB từ cookie...")
+        dataFB = await dataGetHome(cookies, storage=storage)
+        if not is_valid_datafb(dataFB):
+            raise RuntimeError(
+                "Không lấy được dataFB hợp lệ. Kiểm tra cookie và cấu hình phiên."
+            )
         bot = SimpleBot(
             dataFB,
             prefix=config["prefix"],
             admins=config["admins"],
             log_message_content=config["log_message_content"],
             debug_errors=config["debug_errors"],
-            http_client=http_client,
         )
         await bot.run()
 

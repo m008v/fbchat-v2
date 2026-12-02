@@ -81,9 +81,8 @@ Các dependency chính:
 
 | Package | Dùng cho |
 |---|---|
-| `httpx` | Gửi tin, upload khi truyền client, cảm xúc, thu hồi và tin nhắn chờ |
+| `httpx` | Gửi tin, upload, cảm xúc, thu hồi và tin nhắn chờ |
 | `paho-mqtt` | Listener thường và LS task |
-| `requests` | Upload tương thích cũ khi không truyền async client |
 
 ### Bridge E2EE
 

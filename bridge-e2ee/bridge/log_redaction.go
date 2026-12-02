@@ -18,12 +18,13 @@ const (
 )
 
 var (
-	logCookiePattern = regexp.MustCompile(`(?i)\b(c_user|xs|fr|datr|sb|presence|access_token)=([^;\s]+)`)
-	logJIDPattern    = regexp.MustCompile(`\b[0-9]{5,}:[0-9]+@[A-Za-z0-9._-]+\b|\b[0-9]{5,}@[A-Za-z0-9._-]+\b`)
-	logIDPattern     = regexp.MustCompile(`\b[0-9]{7,}\b`)
-	logUUIDPattern   = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b`)
-	logURLQuery      = regexp.MustCompile(`(https?://[^\s?"']+)\?[^\s"']+`)
-	logXMLTagPattern = regexp.MustCompile(`(?i)</?[a-z][^>]*>`)
+	logCookiePattern    = regexp.MustCompile(`(?i)\b(c_user|xs|fr|datr|sb|presence|access_token)=([^;\s]+)`)
+	logJIDPattern       = regexp.MustCompile(`\b[0-9]{5,}:[0-9]+@[A-Za-z0-9._-]+\b|\b[0-9]{5,}@[A-Za-z0-9._-]+\b`)
+	logIDPattern        = regexp.MustCompile(`\b[0-9]{7,}\b`)
+	logUUIDPattern      = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b`)
+	logURLQuery         = regexp.MustCompile(`(https?://[^\s?"']+)\?[^\s"']+`)
+	logProxyCredentials = regexp.MustCompile(`(?i)((?:https?|socks5)://)[^/\s@"']+@`)
+	logXMLTagPattern    = regexp.MustCompile(`(?i)</?[a-z][^>]*>`)
 )
 
 type redactingLogWriter struct {
@@ -51,6 +52,7 @@ func isSensitiveLogKey(key string) bool {
 		strings.Contains(normalized, "secret") ||
 		strings.Contains(normalized, "password") ||
 		strings.Contains(normalized, "authorization") ||
+		strings.Contains(normalized, "proxy") ||
 		strings.Contains(normalized, "cursor") ||
 		strings.Contains(normalized, "prekey") {
 		return true
@@ -69,6 +71,7 @@ func redactLogString(value string) string {
 	}
 	value = logCookiePattern.ReplaceAllString(value, `$1=`+redactedLogValue)
 	value = logURLQuery.ReplaceAllString(value, `$1?`+redactedLogValue)
+	value = logProxyCredentials.ReplaceAllString(value, `${1}`+redactedLogValue+"@")
 	value = logJIDPattern.ReplaceAllString(value, redactedLogValue)
 	value = logUUIDPattern.ReplaceAllString(value, redactedLogValue)
 	return logIDPattern.ReplaceAllString(value, redactedLogValue)

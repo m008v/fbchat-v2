@@ -223,7 +223,7 @@ Transport:
 
 - Sao chép kwargs trước khi chuẩn hóa.
 - Tách `url`, `verify`, `timeout` khỏi kwargs gửi cho method HTTP.
-- Loại key `proxies` kiểu cũ của `requests`.
+- Đọc `proxy` hoặc mapping `proxies` cũ và chuyển cấu hình sang HTTPX.
 - Tạo client tạm nếu bên gọi không truyền client.
 - Không tự tắt TLS.
 
@@ -302,7 +302,7 @@ login = loginFacebook(
 result = await login.main()
 ```
 
-`main()` chạy `main_blocking()` trên worker thread. Phần đăng nhập bên dưới vẫn dùng form FB4A cũ và `requests`.
+`main()` gửi form FB4A bằng HTTPX async. Caller đồng bộ có thể dùng `main_blocking()`.
 
 ### 2FA
 
@@ -322,7 +322,10 @@ $env:FBCHAT_API_KEY = "<override>"
 $env:FBCHAT_APP_ACCESS_TOKEN = "<override>"
 ```
 
-Không ghi trực tiếp giá trị thay thế vào source. `proxies` chỉ phục vụ luồng đăng nhập cũ; các feature async dùng cấu hình proxy của `httpx.AsyncClient`, không dùng dict theo kiểu `requests` này.
+Đặt các giá trị ghi đè trong môi trường chạy. `proxies` của `loginFacebook` nhận
+địa chỉ proxy cố định hoặc mapping theo scheme. Với các API dùng cookie, đặt proxy
+khi tạo [`AccountTransport`](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/quickstart.md#chạy-bot-dài-hạn)
+hoặc HTTP client của ứng dụng.
 
 ### Lỗi checkpoint
 
@@ -362,7 +365,7 @@ flowchart TD
 ## 📏 Quy tắc phát triển
 
 - Public API có I/O mới phải async-first.
-- HTTP async phải dùng `httpx.AsyncClient`, không bọc `requests` mới bằng `to_thread` nếu không có lý do protocol cụ thể.
+- Dùng `httpx.AsyncClient` cho I/O mạng async.
 - Nhận `client=` khi bên gọi có thể dùng lại connection pool.
 - Đặt timeout hữu hạn và gọi `raise_for_status()`.
 - Tách phần tạo request, transport và parser để kiểm thử riêng.

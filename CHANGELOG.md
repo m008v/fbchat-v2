@@ -9,10 +9,23 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-03
+
 Nguồn website song ngữ nằm trong `website/`. Workflow Pages kiểm tra nội dung
 và phát hành các file tĩnh từ nhánh `main`.
 
 ### Added
+
+- Thêm `MessengerBot` và `BotManager` cho session, proxy theo tài khoản, chia
+  shard và lease Redis.
+- Thêm health, Prometheus và hook OpenTelemetry cho số tin gửi/nhận,
+  độ trễ RPC, reconnect, event bị loại và trạng thái kết nối.
+- Thêm extra `webhook` và mẫu chuyển tiếp event, nhận reply ký HMAC với
+  token hết hạn, dùng một lần.
+- Thêm CLI `fbchat` cho cài bridge, chẩn đoán, đăng nhập 2FA và tạo bot mẫu.
+  Docker Compose đóng gói Python và bridge cùng phiên bản.
+- Thêm connection pool HTTP/2, refresh token theo tín hiệu hết hạn và kho
+  phiên Fernet dạng file hoặc Redis.
 
 - Thêm `website/validate_i18n.py` để kiểm tra cấu trúc song ngữ, các cặp VI/EN,
   tab/panel, liên kết nội bộ và nội dung bị rò giữa hai locale.
@@ -24,11 +37,16 @@ và phát hành các file tĩnh từ nhánh `main`.
 
 ### Changed
 
+- Dùng HTTPX thay cho `requests` trong login và upload. Quota gửi tính theo
+  tài khoản và hội thoại, tôn trọng `Retry-After` và dừng khi cần xác thực.
+- Cập nhật classifier thành Production/Stable và chuyển link tài liệu sang
+  GitHub Pages.
+
 - Chuẩn hóa website thành giao diện VI/EN dùng chung DOM; metadata, ARIA,
   placeholder, tìm kiếm, nút sao chép và định dạng số đổi theo locale hiện tại.
 - Khôi phục lấy release và số sao theo thời gian thực từ GitHub API, chuẩn hóa
   tag legacy về SemVer, dùng mục tiêu 200 sao và canonical URL
-  `https://nqminkhuy.com/fbchat/`.
+  `https://m008v.github.io/fbchat-v2/`.
 - Đặt light theme làm mặc định, giữ action hero nằm ngang trên mobile và trình
   bày owner/maintainer, super-contributor và contributor theo một hệ visual
   thống nhất.

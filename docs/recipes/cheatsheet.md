@@ -51,9 +51,9 @@ Không phải thư viện nào cũng cung cấp API asyncio:
 
 - `paho-mqtt` dùng vòng lặp blocking.
 - Bridge E2EE dùng hàng đợi response và subprocess pipe blocking.
-- Credential login cũ dùng `requests`.
 
-Wrapper chạy các phần blocking này qua `asyncio.to_thread()` để không chặn event loop. API HTTP mới dùng `httpx.AsyncClient`; thread adapter chỉ dành cho những phần blocking còn cần giữ lại.
+Wrapper dùng `asyncio.to_thread()` cho hai luồng này. Login và upload dùng
+`httpx.AsyncClient` cho I/O mạng.
 
 
 ## HTTP transport và connection pool
@@ -81,6 +81,10 @@ await post_form_json_async(
 
 ### Tái sử dụng một client
 
+Nếu để thư viện quản lý pool, proxy và phiên theo từng tài khoản, dùng
+[`AccountTransport`](../getting-started/quickstart.md#chạy-bot-dài-hạn).
+Ví dụ dưới đây dành cho ứng dụng tự quản lý client.
+
 ```python
 import asyncio
 import httpx
@@ -107,7 +111,7 @@ Lợi ích:
 ### Quyền sở hữu client
 
 - Nếu bạn truyền `client=`, bạn chịu trách nhiệm đóng client.
-- Nếu không truyền `client=`, helper tự tạo và đóng client cho lần gọi đó.
+- Trong `AccountTransport`, các API dùng chung client của tài khoản. Ngoài scope đó, helper tự mở và đóng client nếu bạn chưa truyền `client=`.
 - Không dùng client sau khi thoát `async with`.
 - Không chia sẻ một client giữa nhiều event loop ở các thread khác nhau.
 
@@ -321,7 +325,7 @@ black --check src tests scripts
 mypy
 python -m compileall -q src tests scripts
 python -m build --wheel
-python scripts/verify_distribution.py dist/fbchat_v2-2.3.5-py3-none-any.whl
+python scripts/verify_distribution.py dist/fbchat_v2-3.0.0-py3-none-any.whl
 git diff --check
 ```
 

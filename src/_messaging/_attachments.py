@@ -19,7 +19,6 @@ Author: @m008v (MinhHuyDev)
 
 from __future__ import annotations
 
-import asyncio
 import json
 import mimetypes
 import random
@@ -28,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import requests
+from _core._http import post_async, post_blocking
 
 from _core._utils import str_base
 
@@ -243,12 +242,8 @@ def _upload_blocking(
     include_error: bool = False,
 ) -> dict[str, Any] | None:
     request = _build_request(filenames, dataFB)
-    response: httpx.Response | requests.Response
     try:
-        if client is not None:
-            response = client.post(**request)
-        else:
-            response = requests.post(**request)
+        response = post_blocking(request, client=client)
         response.raise_for_status()
         return _parse_response(response.text, include_error=include_error)
     finally:
@@ -262,17 +257,9 @@ async def func(
     client: httpx.AsyncClient | None = None,
     include_error: bool = False,
 ) -> dict[str, Any] | None:
-    if client is None:
-        return await asyncio.to_thread(
-            _upload_blocking,
-            filenames,
-            dataFB,
-            include_error=include_error,
-        )
-
     request = _build_request(filenames, dataFB)
     try:
-        response = await client.post(**request)
+        response = await post_async(request, client=client)
         response.raise_for_status()
         return _parse_response(response.text, include_error=include_error)
     finally:

@@ -1,0 +1,18 @@
+services:
+  bot:
+    build: .
+    init: true
+    read_only: true
+    restart: "on-failure:5"
+    environment:
+      FB_CHAT_JID: ${FB_CHAT_JID:-}
+      FB_HTTP_PROXY: ${FB_HTTP_PROXY:-}
+    tmpfs:
+      - /tmp
+    volumes:
+      - fbchat-session:/app/.state
+      - fbchat-keys:/app/.config
+
+volumes:
+  fbchat-session:
+  fbchat-keys:

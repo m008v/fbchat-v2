@@ -2,6 +2,7 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import httpx
 
 from _core._facebookLogin import (
     DEFAULT_FB4A_APP_ACCESS_TOKEN,
@@ -75,18 +76,19 @@ def test_login_uses_default_fb4a_token_without_env(monkeypatch):
     monkeypatch.delenv("FBCHAT_APP_ACCESS_TOKEN", raising=False)
     calls = []
 
-    def fake_post(url, data, headers, proxies=None, timeout=None):
+    def fake_post(url, data, headers):
         calls.append(dict(data))
-        return _LoginResponse(
-            {
+        return httpx.Response(
+            200,
+            json={
                 "access_token": "access",
                 "session_cookies": [{"name": "c_user", "value": "123"}],
-            }
+            },
         )
 
     login = loginFacebook("user@example.com", "secret")
 
-    with patch("requests.post", side_effect=fake_post):
+    with patch("httpx.Client.post", side_effect=fake_post):
         result = login.main_blocking()
 
     assert result["success"]["setCookies"] == "c_user=123; "
@@ -101,39 +103,28 @@ def test_totp_is_generated_locally_and_direct_otp_is_preserved():
     assert _get_token_2fa_local("123456") == "123456"
 
 
-class _LoginResponse:
-    def __init__(self, payload):
-        self._payload = payload
-
-    def raise_for_status(self):
-        return None
-
-    def json(self):
-        return self._payload
-
-
-def test_login_uses_legacy_fb4a_requests_form(monkeypatch):
+def test_login_preserves_fb4a_form_and_timeout(monkeypatch):
     monkeypatch.setenv("FBCHAT_APP_ACCESS_TOKEN", "app|token")
     calls = []
 
-    def fake_post(url, data, headers, proxies=None, timeout=None):
+    def fake_post(client, url, data, headers):
         calls.append(
             {
-                "url": url,
+                "url": str(url),
                 "data": dict(data),
                 "headers": dict(headers),
-                "proxies": proxies,
-                "timeout": timeout,
+                "timeout": client.timeout.read,
             }
         )
-        return _LoginResponse(
-            {
+        return httpx.Response(
+            200,
+            json={
                 "access_token": "access",
                 "session_cookies": [{"name": "c_user", "value": "123"}],
-            }
+            },
         )
 
-    with patch("requests.post", side_effect=fake_post):
+    with patch("httpx.Client.post", autospec=True, side_effect=fake_post):
         result = loginFacebook("user@example.com", "secret").main_blocking()
 
     assert result["success"]["setCookies"] == "c_user=123; "
@@ -163,11 +154,13 @@ def test_login_two_factor_prefers_legacy_otp_password(monkeypatch):
         "session_cookies": [{"name": "xs", "value": "abc"}],
     }
 
-    def fake_post(url, data, headers, proxies=None, timeout=None):
+    def fake_post(url, data, headers):
         calls.append(dict(data))
-        return _LoginResponse(two_factor_error if len(calls) == 1 else success)
+        return httpx.Response(
+            200, json=two_factor_error if len(calls) == 1 else success
+        )
 
-    with patch("requests.post", side_effect=fake_post):
+    with patch("httpx.Client.post", side_effect=fake_post):
         result = loginFacebook("user@example.com", "secret", "123456").main_blocking()
 
     assert result["success"]["setCookies"] == "xs=abc; "
@@ -177,6 +170,25 @@ def test_login_two_factor_prefers_legacy_otp_password(monkeypatch):
     assert calls[1]["userid"] == "10001"
     assert calls[1]["first_factor"] == "first-factor"
     assert calls[1]["jazoest"] == "22327"
+
+
+@pytest.mark.asyncio
+async def test_async_login_keeps_invalid_totp_seed_local():
+    challenge = httpx.Response(400, json={"error": {"error_subcode": 1348162}})
+    with (
+        patch("httpx.AsyncClient.post", return_value=challenge) as post,
+        patch(
+            "httpx.Client.post",
+            side_effect=AssertionError("Blocking HTTP in async login"),
+        ),
+    ):
+        login = loginFacebook("fixture@example.test", "fixture", "INVALID@BASE32")
+        result = await login.main()
+
+    assert result["error"]["error_code"] == -2
+    assert "INVALID@BASE32" not in result["error"]["description"]
+    post.assert_awaited_once()
+    assert str(post.call_args.args[0]) == "https://b-graph.facebook.com/auth/login"
 
 
 def test_listener_constructor_performs_no_network_io(mock_dataFB):

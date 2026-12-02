@@ -19,14 +19,21 @@ Author: @m008v (MinhHuyDev)
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import json
 import os
 import tempfile
+import threading
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ._permissions import set_private_file_permissions
+from ._permissions import _sync_directory, set_private_file_permissions
+
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
 
 
 class SessionStorage(ABC):
@@ -121,3 +128,228 @@ class EnvSessionStorage(SessionStorage):
 
     def clear(self) -> None:
         os.environ.pop(self.env_var, None)
+
+
+class SessionStorageError(RuntimeError):
+    """Lỗi lưu trữ phiên được lọc, không mang key, cookie hoặc URI Redis."""
+
+
+_SESSION_FIELDS = (
+    "cookieFacebook",
+    "FacebookID",
+    "fb_dtsg",
+    "fb_dtsg_ag",
+    "jazoest",
+    "hash",
+    "sessionID",
+    "clientRevision",
+)
+_MAX_SESSION_BYTES = 64 * 1024
+_MAX_CIPHERTEXT_BYTES = 2 * _MAX_SESSION_BYTES
+
+
+class _SessionCipher:
+    def __init__(self, key: bytes | str, *, scope: str) -> None:
+        try:
+            from cryptography.fernet import Fernet, InvalidToken
+        except ImportError:
+            raise ImportError(
+                "Cài fbchat-v2[encrypted-storage] để dùng kho phiên mã hóa."
+            ) from None
+        try:
+            self._cipher = Fernet(key)
+        except (TypeError, ValueError):
+            raise ValueError("Cần khóa Fernet hợp lệ từ secret manager.") from None
+        self._invalid_token = InvalidToken
+        self._scope = scope
+
+    def encode(self, session: Mapping[str, object]) -> bytes:
+        fields = {
+            field: value
+            for field in _SESSION_FIELDS
+            if isinstance(value := session.get(field), str) and value.strip()
+        }
+        if "cookieFacebook" not in fields:
+            raise ValueError("Cần cookie không rỗng để lưu phiên.")
+        payload = json.dumps(
+            {"version": 1, "scope": self._scope, "session": fields},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if len(payload) > _MAX_SESSION_BYTES:
+            raise SessionStorageError("Dữ liệu phiên vượt giới hạn lưu trữ.")
+        return self._cipher.encrypt(payload)
+
+    def decode(self, raw: bytes | str) -> dict[str, str]:
+        if not isinstance(raw, (bytes, str)) or len(raw) > _MAX_CIPHERTEXT_BYTES:
+            raise SessionStorageError(
+                "Bản ghi phiên có kích thước hoặc kiểu không hợp lệ."
+            )
+        try:
+            payload = json.loads(self._cipher.decrypt(raw))
+        except (self._invalid_token, ValueError, RecursionError):
+            raise SessionStorageError("Không giải mã được bản ghi phiên.") from None
+        if (
+            not isinstance(payload, dict)
+            or payload.get("version") != 1
+            or payload.get("scope") != self._scope
+        ):
+            raise SessionStorageError("Bản ghi phiên sai định dạng hoặc sai phạm vi.")
+        fields = payload.get("session")
+        if (
+            not isinstance(fields, dict)
+            or not fields.get("cookieFacebook")
+            or any(not isinstance(value, str) for value in fields.values())
+        ):
+            raise SessionStorageError("Bản ghi phiên thiếu cookie hoặc sai định dạng.")
+        return {field: fields[field] for field in _SESSION_FIELDS if field in fields}
+
+
+def _check_saved_cookie(current: dict[str, str] | None, expected_cookie: str) -> None:
+    if current is None or not hmac.compare_digest(
+        current["cookieFacebook"].encode("utf-8"), expected_cookie.encode("utf-8")
+    ):
+        raise SessionStorageError("Cookie trong kho đã đổi hoặc bản ghi đã hết hạn.")
+
+
+class EncryptedFileSessionStorage(SessionStorage):
+    """Lưu phiên Fernet trong một file riêng, dành cho một tiến trình."""
+
+    def __init__(self, filepath: str | Path, *, key: bytes | str) -> None:
+        self.filepath = Path(filepath)
+        self._codec = _SessionCipher(key, scope="file")
+        self._lock = threading.Lock()
+
+    def load_session(self) -> dict[str, str] | None:
+        try:
+            with self.filepath.open("rb") as handle:
+                raw = handle.read(_MAX_CIPHERTEXT_BYTES + 1)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise SessionStorageError("Không đọc được file phiên mã hóa.") from None
+        return self._codec.decode(raw)
+
+    def load(self) -> str | None:
+        session = self.load_session()
+        return None if session is None else session["cookieFacebook"]
+
+    def save_session(
+        self, session: Mapping[str, object], *, expected_cookie: str | None = None
+    ) -> None:
+        raw = self._codec.encode(session)
+        with self._lock:
+            current = self.load_session()
+            if expected_cookie is not None:
+                _check_saved_cookie(current, expected_cookie)
+            temporary_path: Path | None = None
+            try:
+                self.filepath.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=self.filepath.parent, suffix=".tmp", delete=False
+                ) as handle:
+                    temporary_path = Path(handle.name)
+                    handle.write(raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                set_private_file_permissions(temporary_path)
+                os.replace(temporary_path, self.filepath)
+                temporary_path = None
+                _sync_directory(self.filepath.parent)
+            except (OSError, TimeoutError):
+                raise SessionStorageError("Không ghi được file phiên mã hóa.") from None
+            finally:
+                if temporary_path is not None:
+                    try:
+                        temporary_path.unlink(missing_ok=True)
+                    except OSError:
+                        raise SessionStorageError(
+                            "Lỗi khi ghi phiên, còn file mã hóa tạm cần dọn."
+                        ) from None
+
+    def save(self, cookies: str) -> None:
+        self.save_session({"cookieFacebook": cookies})
+
+    def clear(self) -> None:
+        with self._lock:
+            try:
+                self.filepath.unlink(missing_ok=True)
+            except OSError:
+                raise SessionStorageError("Không xóa được file phiên mã hóa.") from None
+
+    async def asave_session(
+        self, session: Mapping[str, object], *, expected_cookie: str | None = None
+    ) -> None:
+        await asyncio.to_thread(
+            self.save_session, session, expected_cookie=expected_cookie
+        )
+
+
+class RedisSessionStorage:
+    """Lưu phiên mã hóa, hỗ trợ TTL. Caller quản lý vòng đời async Redis client."""
+
+    def __init__(
+        self,
+        client: Redis,
+        *,
+        name: str,
+        key: bytes | str,
+        ttl_seconds: int | None = None,
+    ) -> None:
+        if not isinstance(name, str) or not 0 < len(name.strip()) <= 128:
+            raise ValueError("Cần tên Redis riêng cho tài khoản.")
+        if ttl_seconds is not None and (
+            type(ttl_seconds) is not int or ttl_seconds <= 0
+        ):
+            raise ValueError("TTL của phiên phải là số nguyên dương.")
+        self._client = client
+        self._name = f"fbchat-v2:session:{name.strip()}"
+        self._ttl = ttl_seconds
+        self._codec = _SessionCipher(key, scope=self._name)
+
+    async def load_session(self) -> dict[str, str] | None:
+        from redis.exceptions import RedisError
+
+        try:
+            raw = await self._client.get(self._name)
+        except RedisError:
+            raise SessionStorageError("Không đọc được phiên từ Redis.") from None
+        return None if raw is None else self._codec.decode(raw)
+
+    async def load(self) -> str | None:
+        session = await self.load_session()
+        return None if session is None else session["cookieFacebook"]
+
+    async def asave_session(
+        self, session: Mapping[str, object], *, expected_cookie: str | None = None
+    ) -> None:
+        from redis.exceptions import RedisError, WatchError
+
+        raw = self._codec.encode(session)
+        try:
+            async with self._client.pipeline() as pipe:
+                await pipe.watch(self._name)
+                saved = await pipe.get(self._name)
+                current = None if saved is None else self._codec.decode(saved)
+                if expected_cookie is not None:
+                    _check_saved_cookie(current, expected_cookie)
+                pipe.multi()
+                pipe.set(self._name, raw, ex=self._ttl)
+                await pipe.execute()
+        except WatchError:
+            raise SessionStorageError(
+                "Bản ghi Redis đã đổi trong lúc lưu phiên."
+            ) from None
+        except RedisError:
+            raise SessionStorageError("Không ghi được phiên vào Redis.") from None
+
+    async def save(self, cookies: str) -> None:
+        await self.asave_session({"cookieFacebook": cookies})
+
+    async def clear(self) -> None:
+        from redis.exceptions import RedisError
+
+        try:
+            await self._client.delete(self._name)
+        except RedisError:
+            raise SessionStorageError("Không xóa được phiên trong Redis.") from None
