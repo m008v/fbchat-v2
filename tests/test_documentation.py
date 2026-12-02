@@ -20,7 +20,7 @@ PAGES = (
 )
 FENCES = re.compile(r"```([^\n]*)\n(.*?)```", re.DOTALL)
 MAIN_URL = "https://github.com/m008v/fbchat-v2/blob/main/"
-DOCS_WEBSITE = "https://m008v.github.io/fbchat-v2/"
+DOCS_WEBSITE = "https://nqminkhuy.com/fbchat/"
 
 
 def _anchors(text: str) -> set[str]:

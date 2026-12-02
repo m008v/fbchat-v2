@@ -49,17 +49,6 @@ jobs:
           mypy
           MYPYPATH=build mypy --explicit-package-bases build/fbchat_v2
           MYPYPATH=build:src:examples mypy --explicit-package-bases examples
-      - name: Set up Node.js when website source is tracked
-        if: ${{ hashFiles('website/script.js') != '' }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '22'
-      - name: Check website JavaScript syntax
-        if: ${{ hashFiles('website/script.js') != '' }}
-        run: node --check website/script.js
-      - name: Report unavailable website source
-        if: ${{ hashFiles('website/script.js') == '' }}
-        run: echo "website/script.js is not tracked; JavaScript syntax check skipped."
 
   python-tests:
     name: Python ${{ matrix.python-version }} tests

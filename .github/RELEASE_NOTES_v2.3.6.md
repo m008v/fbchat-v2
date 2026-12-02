@@ -18,7 +18,7 @@ tài khoản.
   event bị loại và trạng thái kết nối, với dữ liệu đo tách khỏi nội dung chat.
 - Extra `webhook` có mẫu chuyển tiếp event và nhận reply có chữ ký HMAC. Token
   reply hết hạn và chỉ dùng một lần.
-- Tài liệu tiếng Việt và tiếng Anh có tại [GitHub Pages](https://m008v.github.io/fbchat-v2/).
+- Tài liệu tiếng Việt và tiếng Anh có tại [tài liệu song ngữ](https://nqminkhuy.com/fbchat/).
 
 ## Cài đặt
 

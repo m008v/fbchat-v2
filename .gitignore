@@ -36,6 +36,7 @@ venv.bak/
 .pydevproject
 .settings/
 .docs/
+/website/
 
 .vs/
 .pytest_cache/

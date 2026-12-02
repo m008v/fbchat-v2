@@ -9,6 +9,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+- Chuyển tài liệu song ngữ sang [nqminkhuy.com/fbchat](https://nqminkhuy.com/fbchat/).
+
 ## [2.3.6] - 2026-12-03
 
 Nguồn website song ngữ nằm trong `website/`. Workflow Pages kiểm tra nội dung
@@ -45,8 +47,7 @@ và phát hành các file tĩnh từ nhánh `main`.
 - Chuẩn hóa website thành giao diện VI/EN dùng chung DOM; metadata, ARIA,
   placeholder, tìm kiếm, nút sao chép và định dạng số đổi theo locale hiện tại.
 - Khôi phục lấy release và số sao theo thời gian thực từ GitHub API, chuẩn hóa
-  tag legacy về SemVer, dùng mục tiêu 200 sao và canonical URL
-  `https://m008v.github.io/fbchat-v2/`.
+  tag legacy về SemVer, dùng mục tiêu 200 sao và chuẩn hóa canonical URL của tài liệu.
 - Đặt light theme làm mặc định, giữ action hero nằm ngang trên mobile và trình
   bày owner/maintainer, super-contributor và contributor theo một hệ visual
   thống nhất.

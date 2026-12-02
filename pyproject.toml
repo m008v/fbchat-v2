@@ -52,7 +52,7 @@ fbchat = "fbchat_v2.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/m008v/fbchat-v2"
-Documentation = "https://m008v.github.io/fbchat-v2/"
+Documentation = "https://nqminkhuy.com/fbchat/"
 Repository = "https://github.com/m008v/fbchat-v2"
 Issues = "https://github.com/m008v/fbchat-v2/issues"
 Changelog = "https://github.com/m008v/fbchat-v2/blob/main/CHANGELOG.md"
