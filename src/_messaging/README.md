@@ -67,6 +67,7 @@ src/fbchat_v2/_messaging/
 ├── _editMessage.py           # Sửa tin qua LS task
 ├── _reactions.py             # Add/remove reaction
 ├── _unsend.py                # Thu hồi tin thường qua HTTP
+├── _webhook_store.py         # Kho reply token webhook và retry outbound
 ├── _changeTheme.py           # Theme query và LS task
 ├── _createNotes.py           # Messenger Notes 24 giờ
 ├── _message_requests.py      # Pending inbox

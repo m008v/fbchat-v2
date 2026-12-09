@@ -101,7 +101,8 @@ Xem ví dụ hoàn chỉnh trong [examples/05_framework_bot.py](../../examples/0
 | Route | Phản hồi |
 |---|---|
 | `GET /healthz` | HTTP 200 khi toàn bộ tài khoản được gán cho worker sẵn sàng. HTTP 503 nếu có tài khoản chưa sẵn sàng hoặc shard rỗng. |
-| `GET /metrics` | Prometheus text với số tin nhận, số tin gửi được xác nhận, số lượt reconnect, số event rơi khỏi queue, histogram độ trễ Go RPC và trạng thái kết nối. |
+| `GET /livez` | HTTP 200 khi không có tài khoản rơi vào `auth_required`, `fatal` hoặc `lease_lost` (shard rỗng vẫn trả 200 để tránh restart sai pod standby). HTTP 503 nếu tiến trình mất lease hoặc kẹt trạng thái lỗi. |
+| `GET /metrics` | Prometheus text với số tin nhận, số tin gửi được xác nhận, bộ đếm webhook (`fbchat_webhook_forwarded_total`, `fbchat_webhook_retries_total`, `fbchat_webhook_failures_total`), số lượt reconnect, số event rơi khỏi queue, histogram độ trễ Go RPC và trạng thái kết nối. |
 
 Metrics chỉ dùng alias do operator đặt, trạng thái và số đo. Chọn alias như
 `support` hoặc `sales`. App có thể truyền `BotMetrics(hook=record)` để nhận
@@ -122,6 +123,9 @@ counters = {
         "fbchat.messages.received",
         "fbchat.reconnects",
         "fbchat.events.dropped",
+        "fbchat.webhook.forwarded",
+        "fbchat.webhook.retries",
+        "fbchat.webhook.failures",
     )
 }
 rpc = meter.create_histogram("fbchat.bridge.rpc.duration", unit="s")
@@ -141,17 +145,22 @@ Truyền `support_metrics` vào `MessengerBot(..., metrics=support_metrics)`.
 Đọc `snapshot().connection_state` trong callback của observable gauge nếu
 muốn xuất trạng thái sang OpenTelemetry.
 
-## Webhook và nhận reply
+## Webhook, retry outbound và Redis phân tán
 
-Ví dụ `examples/04_webhook_bot.py` dùng kho phiên của CLI. Sau khi cài
-`python -m pip install "fbchat-v2[encrypted-storage,webhook]"` (hoặc `-e ".[encrypted-storage,webhook]"` từ checkout) và đăng nhập, cấp `FB_WEBHOOK_URL`
-cùng `FB_WEBHOOK_SECRET` từ secret manager rồi chạy ví dụ. App lắng nghe
-`127.0.0.1:8765`. Route metrics và health phù hợp với mạng vận hành riêng.
+Ví dụ `examples/04_webhook_bot.py` dùng kho phiên của CLI và hỗ trợ bật Redis
+bằng `FB_REDIS_URL`. Sau khi cài
+`python -m pip install "fbchat-v2[encrypted-storage,redis-storage,webhook]"`
+(hoặc `-e ".[encrypted-storage,redis-storage,webhook]"` từ checkout) và đăng nhập,
+cấp `FB_WEBHOOK_URL` cùng `FB_WEBHOOK_SECRET` từ secret manager rồi chạy ví dụ.
+App lắng nghe `127.0.0.1:8765`. Route metrics và health phù hợp với mạng vận
+hành riêng.
 
 Adapter gửi tin văn bản tới URL HTTPS đã cấu hình. Payload gửi đi chỉ có
 `type`, alias `account`, cờ `e2ee`, `text` và `reply_token`. Dịch vụ nhận
 cần được phép xử lý nội dung đó. Adapter không đưa cookie, token phiên,
-ID hội thoại hay JID vào payload. Event chỉ chuyển một lần và không tự retry.
+ID hội thoại hay JID vào payload. Mỗi event có `X-Fbchat-Delivery` cố định
+qua các lần retry và được bảo vệ bằng `WebhookRetryPolicy` (backoff mũ kèm
+jitter, tôn trọng `Retry-After` trên HTTP 429/503 và giới hạn `max_concurrency`).
 
 Hai chiều cùng ký **byte body gốc** bằng HMAC-SHA256 với khóa tối thiểu 32
 byte. Header `X-Fbchat-Timestamp` là Unix time tính theo giây. Header
@@ -161,8 +170,36 @@ và `fbchat-v1.reply.<timestamp>.` nối với body khi ký reply.
 `fbchat_v2.webhook.sign_webhook` có thể dùng ở consumer Python.
 
 Để trả lời, gửi JSON `{"reply_token":"…","text":"…"}` qua `POST /reply`
-với hai header đã ký. Token hết hạn sau năm phút và chỉ dùng một lần.
-Account, hội thoại và tin nguồn lấy từ event mà token đại diện. Nếu bridge
-báo chưa xác nhận kết quả gửi, API trả HTTP 202 với `delivery_unknown`.
-Kho token của adapter nằm trong tiến trình phục vụ đã phát event. Với nhiều
-worker, route reply về đúng worker đã phát token.
+với hai header đã ký. Token hết hạn sau năm phút (`token_ttl`, mặc định 300s) và
+chỉ dùng một lần. Account, hội thoại và tin nguồn lấy từ event mà token đại diện.
+Nếu bridge báo chưa xác nhận kết quả gửi, API trả HTTP 202 với `delivery_unknown`.
+
+Khi truyền `redis` (hoặc truyền `BotManager(..., redis=client)` vào
+`WebhookAdapter`), adapter tự chuyển sang chế độ phân tán đa worker:
+
+- Kho `reply_token` được mã hóa Fernet bằng khóa dẫn xuất từ `secret` và kiểm tra
+  dùng một lần nguyên tử (`GETDEL`) trên Redis, chỉ giữ siêu dữ liệu đích tối
+  thiểu (không lưu nội dung tin nhắn đến vào Redis).
+- Bất kỳ pod/worker nào (kể cả ingress HTTP không giữ bot với `WebhookAdapter((), ...)`)
+  cũng có thể nhận `POST /reply` và tự động relay lệnh phản hồi đã mã hóa tới
+  đúng worker đang giữ `MessengerBot.ready` cho tài khoản đó.
+- Khóa chống trùng `(account, message_id)` tránh bắn webhook hai lần khi lease
+  chuyển giao giữa worker active và standby.
+
+```python
+from redis.asyncio import Redis
+from fbchat_v2 import BotManager, EnvSessionStorage, MessengerBot
+from fbchat_v2.webhook import WebhookAdapter, WebhookRetryPolicy, create_health_app
+
+redis_client = Redis.from_url("redis://127.0.0.1:6379/0")
+bot = MessengerBot("support", storage=EnvSessionStorage("FB_COOKIES"))
+manager = BotManager([bot], redis=redis_client)
+
+app = create_health_app(manager)
+WebhookAdapter(
+    manager,
+    endpoint="https://webhook.example.com/receive",
+    secret=b"0" * 32,
+    retry_policy=WebhookRetryPolicy(max_attempts=4, max_concurrency=16),
+).attach(app)
+```

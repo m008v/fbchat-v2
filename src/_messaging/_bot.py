@@ -61,6 +61,7 @@ _LOGGER = logging.getLogger(__name__)
 _ALIAS = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}")
 _LEASE_SECONDS = 30
 _REDIS_TIMEOUT = 5
+_UNHEALTHY_STATES = frozenset({"auth_required", "fatal", "lease_lost"})
 
 
 class BotError(RuntimeError):
@@ -728,6 +729,17 @@ class BotManager:
             account["ready"] for account in accounts.values()
         )
         return {"ready": ready, "accounts": accounts}
+
+    def liveness(self) -> dict[str, object]:
+        accounts: dict[str, dict[str, object]] = {}
+        for name, bot in self._bots.items():
+            state = bot.metrics.snapshot().connection_state
+            accounts[name] = {
+                "connection_state": state,
+                "alive": state not in _UNHEALTHY_STATES,
+            }
+        alive = all(bool(account["alive"]) for account in accounts.values())
+        return {"alive": alive, "accounts": accounts}
 
     def prometheus(self) -> str:
         return prometheus_metrics(

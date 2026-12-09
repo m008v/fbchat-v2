@@ -73,6 +73,20 @@ lại khi kết quả gửi là `unknown`. Lượt chờ native reconnect không
 TCP connect của Go; xem [ReconnectPolicy](../docs/messaging/e2ee.md#tự-nối-lại).
 Device mặc định chỉ nằm trong RAM; process bridge mất thì mẫu không tự pair lại.
 
+## 04: Webhook ký HMAC và Redis phân tán
+
+```powershell
+$env:FB_WEBHOOK_URL = "https://webhook.example.com/receive"
+$env:FB_WEBHOOK_SECRET = "chuoi-bi-mat-toi-thieu-32-ky-tu"
+# Tùy chọn: bật Redis để chia sẻ reply token và relay đa worker
+# $env:FB_REDIS_URL = "redis://127.0.0.1:6379/0"
+python examples/04_webhook_bot.py
+```
+
+Mẫu [`04_webhook_bot.py`](04_webhook_bot.py) mở `/healthz`, `/livez`, `/metrics` và
+`/reply` trên `127.0.0.1:8765`, chuyển tiếp tin văn bản kèm retry có `Retry-After`
+và tự nối Redis nếu đặt `FB_REDIS_URL`.
+
 ## 05: Bot framework với `MessengerBot` và `BotRouter`
 
 ```powershell

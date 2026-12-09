@@ -24,8 +24,17 @@ Mục tiêu phát hành kế tiếp: `v2.4.0`.
   `react`, `edit_message`, `unsend_message`, `send_typing`, `mark_read`,
   `send_image`, `send_file`, `send_audio`, `send_video`, `send_sticker`,
   `download_attachment`, cùng thuộc tính `listeningE2EEEvent.actions`.
+- Nâng cấp `WebhookAdapter` hỗ trợ vận hành phân tán nhiều worker qua Redis
+  (`src/_messaging/_webhook_store.py`): kho `reply_token` mã hóa Fernet dùng một
+  lần nguyên tử (`GETDEL`), relay lệnh `/reply` giữa các shard/ingress HTTP, chống
+  trùng event khi failover lease, cùng `WebhookRetryPolicy` (backoff mũ, jitter,
+  tôn trọng `Retry-After`, header `X-Fbchat-Delivery` và giới hạn đồng thời).
+- Bổ sung `BotManager.liveness()` / endpoint `GET /livez` và các metric webhook
+  (`fbchat_webhook_forwarded_total`, `fbchat_webhook_retries_total`,
+  `fbchat_webhook_failures_total`) trong `BotMetrics` / Prometheus.
 - Thêm ví dụ `examples/05_framework_bot.py` minh họa `BotRouter`, lệnh,
-  middleware và xử lý sự kiện đa dạng.
+  middleware và xử lý sự kiện đa dạng; cập nhật `examples/04_webhook_bot.py` hỗ trợ
+  `FB_REDIS_URL`.
 
 ### Changed
 
