@@ -40,6 +40,9 @@ class MetricsSnapshot:
     rpc_count: int
     rpc_seconds: float
     rpc_buckets: tuple[int, ...]
+    webhook_forwarded: int = 0
+    webhook_retries: int = 0
+    webhook_failures: int = 0
 
 
 class BotMetrics:
@@ -54,6 +57,9 @@ class BotMetrics:
         self._rpc_count = 0
         self._rpc_seconds = 0.0
         self._rpc_buckets = [0] * len(RPC_BUCKETS)
+        self._webhook_forwarded_count = 0
+        self._webhook_retries_count = 0
+        self._webhook_failures_count = 0
 
     def snapshot(self) -> MetricsSnapshot:
         with self._lock:
@@ -66,6 +72,9 @@ class BotMetrics:
                 self._rpc_count,
                 self._rpc_seconds,
                 tuple(self._rpc_buckets),
+                self._webhook_forwarded_count,
+                self._webhook_retries_count,
+                self._webhook_failures_count,
             )
 
     def _emit(self, name: str, value: int | float) -> None:
@@ -89,6 +98,21 @@ class BotMetrics:
         with self._lock:
             self._dropped += 1
         self._emit("fbchat.events.dropped", 1)
+
+    def _webhook_forwarded(self) -> None:
+        with self._lock:
+            self._webhook_forwarded_count += 1
+        self._emit("fbchat.webhook.forwarded", 1)
+
+    def _webhook_retried(self) -> None:
+        with self._lock:
+            self._webhook_retries_count += 1
+        self._emit("fbchat.webhook.retries", 1)
+
+    def _webhook_failed(self) -> None:
+        with self._lock:
+            self._webhook_failures_count += 1
+        self._emit("fbchat.webhook.failures", 1)
 
     def _rpc_finished(self, seconds: float) -> None:
         with self._lock:
@@ -125,6 +149,9 @@ def prometheus_metrics(metrics: Mapping[str, BotMetrics]) -> str:
         ("fbchat_messages_received_total", "messages_received"),
         ("fbchat_reconnects_total", "reconnects"),
         ("fbchat_dropped_events_total", "dropped_events"),
+        ("fbchat_webhook_forwarded_total", "webhook_forwarded"),
+        ("fbchat_webhook_retries_total", "webhook_retries"),
+        ("fbchat_webhook_failures_total", "webhook_failures"),
     )
     lines: list[str] = []
     for name, attribute in families:

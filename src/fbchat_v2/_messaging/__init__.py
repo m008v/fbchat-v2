@@ -38,5 +38,6 @@ __all__ = [
     "_send",
     "_send_e2ee",
     "_unsend",
+    "_webhook_store",
     "_message_requests",
 ]

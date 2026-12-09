@@ -1,5 +1,20 @@
 # Agent Memories
 
+## 2026-12-10 — Đồng bộ Kèo #3 (Redis WebhookAdapter, retry và /livez) sang nhánh pypi
+
+- Đồng bộ toàn bộ 70 file package trong `src/fbchat_v2` từ `build/fbchat_v2`
+  của nhánh `main` (`b1ad8c9`), bổ sung `src/fbchat_v2/_messaging/_webhook_store.py`,
+  `src/fbchat_v2/webhook.py` (Redis phân tán, `WebhookRetryPolicy`, `GET /livez`),
+  `BotManager.liveness()`, 3 metric webhook (`fbchat_webhook_*`) cùng `README.md`,
+  `README_EN.md`, `CHANGELOG.md` và cập nhật `PACKAGING.md`.
+- Mở rộng `tests/test_packaging_regressions.py` lên 14 test, bổ sung kiểm thử
+  `WebhookAdapter` + `WebhookRetryPolicy` + `FakeRedis` relay đa worker, atomic
+  single-use (`200` + `410`), `/livez` và Prometheus metrics thông qua `fbchat_v2.webhook`.
+- Kiểm tra trên `fbchat-v2-pypi`: `compileall`, `ruff`, `black --check` (61 file),
+  `mypy` (61 file), `pytest` (14/14), build wheel/sdist qua `twine check --strict`,
+  cài đặt sạch cả wheel lẫn sdist ở `$env:TEMP` (`import fbchat_v2`, `from fbchat_v2 import ...`,
+  `fbchat 2.4.0`, `_webhook_store`) và quét UTF-8/mojibake đều đạt.
+
 ## 2026-12-10 — Đồng bộ snapshot 2.4.0 từ main sang nhánh pypi
 
 - Đồng bộ toàn bộ 69 file package trong `src/fbchat_v2` từ `build/fbchat_v2`

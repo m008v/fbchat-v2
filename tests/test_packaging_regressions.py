@@ -573,3 +573,116 @@ def test_download_bridge_accepts_canonical_release_owner(
     assert target.read_bytes() == content
     assert hashlib.sha256(target.read_bytes()).hexdigest() == expected_digest
     assert not list(tmp_path.glob(".bridge.exe.*.download"))
+
+
+def test_distributed_webhook_and_retry_policy_work_via_fbchat_v2(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import time
+    from unittest.mock import AsyncMock
+
+    from aiohttp.test_utils import TestClient, TestServer
+    from fakeredis import FakeServer
+    from fakeredis.aioredis import FakeRedis
+
+    from fbchat_v2.webhook import (
+        DELIVERY_HEADER,
+        SIGNATURE_HEADER,
+        TIMESTAMP_HEADER,
+        WebhookAdapter,
+        WebhookRetryPolicy,
+        create_health_app,
+        sign_webhook,
+    )
+
+    secret = b"p" * 32
+    alpha = MessengerBot("alpha", storage=EnvSessionStorage("UNUSED_PYPI_A"))
+    alpha._listener = object()
+    alpha.metrics._connection_changed("connected")
+    sent_alpha = AsyncMock(return_value={"messageId": "pypi-mid"})
+    monkeypatch.setattr(alpha, "reply", sent_alpha)
+
+    beta = MessengerBot("beta", storage=EnvSessionStorage("UNUSED_PYPI_B"))
+    beta._listener = object()
+    beta.metrics._connection_changed("connected")
+
+    async def fake_sleep(_: float) -> None:
+        return None
+
+    monkeypatch.setattr("fbchat_v2.webhook.asyncio.sleep", fake_sleep)
+
+    async def exercise() -> None:
+        fake_server = FakeServer()
+        async with (
+            FakeRedis(server=fake_server) as redis_a,
+            FakeRedis(server=fake_server) as redis_b,
+        ):
+            manager_a = BotManager([alpha], redis=redis_a, namespace="pypi")
+            manager_b = BotManager([beta], redis=redis_b, namespace="pypi")
+            adapter_a = WebhookAdapter(
+                manager_a,
+                endpoint="https://webhook.example.invalid/receive",
+                secret=secret,
+                retry_policy=WebhookRetryPolicy(
+                    max_attempts=2, base_delay=0.05, jitter=0.0
+                ),
+            )
+            adapter_b = WebhookAdapter(
+                manager_b,
+                endpoint="https://webhook.example.invalid/receive",
+                secret=secret,
+            )
+            app_a = create_health_app(manager_a)
+            app_b = create_health_app(manager_b)
+            adapter_a.attach(app_a)
+            adapter_b.attach(app_b)
+
+            attempts: list[httpx.Request] = []
+
+            def transport(request: httpx.Request) -> httpx.Response:
+                attempts.append(request)
+                if len(attempts) == 1:
+                    return httpx.Response(503, headers={"Retry-After": "1"})
+                return httpx.Response(204)
+
+            async with (
+                TestClient(TestServer(app_a)) as client_a,
+                TestClient(TestServer(app_b)) as client_b,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(transport)
+                ) as mock_client:
+                    monkeypatch.setattr(adapter_a, "_client", mock_client)
+                    await adapter_a._forward(
+                        BotMessage("alpha", 99, "mid-pypi-1", "Xin chào PyPI")
+                    )
+
+                assert len(attempts) == 2
+                assert (
+                    attempts[0].headers[DELIVERY_HEADER]
+                    == attempts[1].headers[DELIVERY_HEADER]
+                )
+                token = json.loads(attempts[1].content)["reply_token"]
+                body = json.dumps(
+                    {"reply_token": token, "text": "Relay từ Worker B"}
+                ).encode()
+                ts = int(time.time())
+                headers = {
+                    "Content-Type": "application/json",
+                    TIMESTAMP_HEADER: str(ts),
+                    SIGNATURE_HEADER: sign_webhook(secret, ts, "reply", body),
+                }
+                resp = await client_b.post("/reply", data=body, headers=headers)
+                assert resp.status == 200
+                replay = await client_a.post("/reply", data=body, headers=headers)
+                assert replay.status == 410
+                assert (await client_a.get("/livez")).status == 200
+                metrics_text = await (await client_a.get("/metrics")).text()
+                assert (
+                    'fbchat_webhook_forwarded_total{account="alpha"} 1' in metrics_text
+                )
+                assert 'fbchat_webhook_retries_total{account="alpha"} 1' in metrics_text
+
+    asyncio.run(exercise())
+    sent_alpha.assert_awaited_once()
