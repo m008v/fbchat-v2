@@ -20,6 +20,13 @@ Author: @m008v (MinhHuyDev)
 
 __all__ = [
     "_attachments",
+    "_bot",
+    "_bridge_actions",
+    "_bridge_binary",
+    "_bridge_errors",
+    "_bridge_process",
+    "_bridge_redaction",
+    "_bridge_watchdog",
     "_changeTheme",
     "_createNotes",
     "_editMessage",
@@ -27,6 +34,7 @@ __all__ = [
     "_listening_e2ee",
     "_reactions",
     "_reconnect",
+    "_router",
     "_send",
     "_send_e2ee",
     "_unsend",

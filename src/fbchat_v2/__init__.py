@@ -23,7 +23,17 @@ from ._messaging import _changeTheme as changeTheme
 from ._messaging import _createNotes as createNotes
 from ._messaging import _editMessage as editMessage
 from ._messaging._bridge_actions import BridgeActions
-from ._messaging._bot import BotError, BotManager, BotMessage, MessengerBot
+from ._messaging._bot import (
+    BotAttachment,
+    BotContext,
+    BotError,
+    BotEvent,
+    BotManager,
+    BotMessage,
+    BotRouter,
+    EventKind,
+    MessengerBot,
+)
 from ._messaging._listening import listeningEvent
 from ._messaging._listening_e2ee import listeningE2EEEvent
 from ._messaging._reconnect import ConnectionFailure, ReconnectPolicy
@@ -41,6 +51,11 @@ __all__ = [
     "dataGetHome",
     "MessengerBot",
     "BotManager",
+    "BotRouter",
+    "BotContext",
+    "BotEvent",
+    "BotAttachment",
+    "EventKind",
     "BotMessage",
     "BotError",
     "BotMetrics",

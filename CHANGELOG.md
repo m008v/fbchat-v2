@@ -9,7 +9,40 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+Mục tiêu phát hành kế tiếp: `v2.4.0`.
+
+### Added
+
+- Thêm `BotRouter`, `BotContext`, `BotEvent`, `BotAttachment` và `EventKind` cho
+  `MessengerBot`: hỗ trợ đăng ký nhiều handler song song, định tuyến lệnh
+  (`@bot.command` kèm alias, prefix, `allowed_senders`, `e2ee_only`/`regular_only`),
+  middleware chain, sub-router (`include_router`) và error handler tùy chỉnh.
+- Hỗ trợ chuẩn hóa đầy đủ các sự kiện từ Go bridge: tin nhắn có tệp đính kèm,
+  reaction/unreaction, sửa tin (`edit`), thu hồi (`unsend`), trạng thái đang nhập
+  (`typing`) và biên nhận đã xem (`read_receipt`) cho cả Messenger thường và E2EE.
+- Bổ sung đầy đủ action mức cao trên `MessengerBot`, `BotContext` và `BridgeActions`:
+  `react`, `edit_message`, `unsend_message`, `send_typing`, `mark_read`,
+  `send_image`, `send_file`, `send_audio`, `send_video`, `send_sticker`,
+  `download_attachment`, cùng thuộc tính `listeningE2EEEvent.actions`.
+- Thêm ví dụ `examples/05_framework_bot.py` minh họa `BotRouter`, lệnh,
+  middleware và xử lý sự kiện đa dạng.
+
+### Changed
+
+- Nâng phiên bản mã nguồn, Go bridge, CI và kiểm tra phân phối lên `2.4.0`.
+- Tách `_listening_e2ee.py` thành năm module đơn trách nhiệm (`_bridge_redaction.py`,
+  `_bridge_errors.py`, `_bridge_binary.py`, `_bridge_process.py`, `_bridge_watchdog.py`)
+  và giữ nguyên toàn bộ public/compat API trên `_listening_e2ee.py`.
+- `MessengerBot.on_message` nay lưu danh sách nhiều callback thay vì ghi đè
+  callback trước đó; giữ tương thích ngược hoàn toàn với `BotMessage` và
+  `WebhookAdapter`.
 - Chuyển tài liệu song ngữ sang [nqminkhuy.com/fbchat](https://nqminkhuy.com/fbchat/).
+
+### Fixed
+
+- Sửa liên kết module trong `README.md` / `README_EN.md` và cập nhật hướng dẫn
+  cài extra `webhook` trong `docs/getting-started/operations.md`.
+- Sửa khoảng trắng thừa trong `tests/conftest.py`.
 
 ## [2.3.6] - 2026-12-03
 

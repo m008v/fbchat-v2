@@ -51,10 +51,17 @@ The package receives `dataFB` from `_core`. The application is responsible for s
 ```text
 src/fbchat_v2/_messaging/
 ├── __init__.py
+├── _bot.py                   # MessengerBot and BotManager
+├── _router.py                # BotRouter, BotContext, middleware, and event parser
 ├── _send.py                  # Regular text/attachment sending
 ├── _attachments.py           # File upload -> attachment ID
 ├── _listening.py             # Regular MQTT listener
-├── _listening_e2ee.py        # Bridge process and E2EE listener
+├── _listening_e2ee.py        # Backward-compatible E2EE listener facade
+├── _bridge_redaction.py      # Log/secret redaction and event shape guard
+├── _bridge_errors.py         # Protocol constants and bridge error classifier
+├── _bridge_binary.py         # Binary discovery, SHA-256 check, and download
+├── _bridge_process.py        # Subprocess RPC and stdin/stdout pipe loops
+├── _bridge_watchdog.py       # Health probe and generation respawn watchdog
 ├── _reconnect.py             # Retry policy and connection status
 ├── _bridge_actions.py        # Async JSON-RPC actions
 ├── _send_e2ee.py             # Standalone compatibility sender

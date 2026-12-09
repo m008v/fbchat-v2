@@ -1,5 +1,27 @@
 # Agent Memories
 
+## 2026-12-10 — Đồng bộ snapshot 2.4.0 từ main sang nhánh pypi
+
+- Đồng bộ toàn bộ 69 file package trong `src/fbchat_v2` từ `build/fbchat_v2`
+  của nhánh `main` (`8915e92`), bổ sung 6 module mới (`_messaging/_router.py`,
+  `_messaging/_bridge_redaction.py`, `_messaging/_bridge_errors.py`,
+  `_messaging/_bridge_binary.py`, `_messaging/_bridge_process.py`,
+  `_messaging/_bridge_watchdog.py`) cùng `README.md`, `README_EN.md`,
+  `CHANGELOG.md` khớp byte.
+- Cập nhật `pyproject.toml` lên `2.4.0`, `MANIFEST.in` và `PACKAGING.md` (giữ
+  cấu hình build package-only và `_bridge_checksums.py` chưa bind digest vì
+  chưa cắt tag/release `v2.4.0` — chưa upload bản phát hành PyPI).
+- Mở rộng `tests/test_packaging_regressions.py` lên 13 test kiểm tra đầy đủ
+  36 export của `fbchat_v2`, toàn bộ 60 file `.py` không còn import bare
+  `_core`/`_features`/`_messaging`, DAG 6 module bridge, `BotRouter`,
+  `BridgeActions`, `fbchat_v2.cli` và trạng thái checksum pre-release.
+- Kiểm tra: `compileall`, `ruff`, `black --check` (60 file), `mypy` (60 file
+  trong `src/fbchat_v2`), `pytest` (13/13), kiểm tra extras (`webhook`,
+  `encrypted-storage`, `redis-storage` với `FakeRedis`), build wheel/sdist
+  qua `twine check --strict`, `verify_wheel` + sdist allowlist (76 file), và
+  cài đặt sạch từ cả wheel lẫn sdist ở `$env:TEMP` (`import fbchat_v2`,
+  `from fbchat_v2 import ...`, `BotRouter`, `fbchat 2.4.0`) đều đạt.
+
 ## 2026-12-03 — Đổi địa chỉ tài liệu trên nhánh pypi
 
 - Đổi link tài liệu trong README Việt/Anh, changelog và metadata PEP 621

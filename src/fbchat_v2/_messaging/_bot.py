@@ -11,7 +11,6 @@ import secrets
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from fbchat_v2._core._http import normalize_proxy
@@ -28,9 +27,36 @@ from fbchat_v2._core._traffic import TransportError
 from fbchat_v2._core._transport import AccountTransport
 from fbchat_v2._messaging._listening_e2ee import listeningE2EEEvent
 from fbchat_v2._messaging._reconnect import ReconnectPolicy
+from fbchat_v2._messaging._router import (
+    BotAttachment,
+    BotContext,
+    BotEvent,
+    BotMessage,
+    BotRouter,
+    ErrorHandler,
+    EventHandler,
+    EventKind,
+    Middleware,
+    Predicate,
+    parse_bridge_event,
+)
+
+__all__ = [
+    "BotAttachment",
+    "BotContext",
+    "BotError",
+    "BotEvent",
+    "BotManager",
+    "BotMessage",
+    "BotRouter",
+    "EventKind",
+    "MessengerBot",
+]
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
+
+    from fbchat_v2._messaging._bridge_actions import BridgeActions
 
 _LOGGER = logging.getLogger(__name__)
 _ALIAS = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}")
@@ -42,21 +68,17 @@ class BotError(RuntimeError):
     """Lỗi vòng đời bot với thông báo đã chuẩn hóa."""
 
 
-@dataclass(frozen=True)
-class BotMessage:
-    account: str
-    target: int | str = field(repr=False)
-    message_id: str = field(repr=False)
-    text: str = field(repr=False)
-    sender_jid: str = field(default="", repr=False)
-
-    @property
-    def e2ee(self) -> bool:
-        return isinstance(self.target, str)
+def _validate_target(target: int | str, *, enable_e2ee: bool) -> bool:
+    """Trả về `True` nếu target là E2EE JID, `False` nếu là thread ID thường."""
+    if type(target) is int and 0 < target < 2**63:
+        return False
+    if isinstance(target, str) and "@" in target and enable_e2ee:
+        return True
+    raise ValueError("Cần thread ID hợp lệ hoặc JID E2EE.")
 
 
 class MessengerBot:
-    """Một tài khoản có session, proxy và vòng đời listener riêng."""
+    """Một tài khoản có session, proxy, router sự kiện và vòng đời listener riêng."""
 
     def __init__(
         self,
@@ -69,23 +91,29 @@ class MessengerBot:
         reconnect_policy: ReconnectPolicy | None = None,
         binary_path: str | None = None,
         queue_size: int = 128,
+        router: BotRouter | None = None,
+        include_self_events: bool = False,
     ) -> None:
         if not isinstance(name, str) or _ALIAS.fullmatch(name) is None:
             raise ValueError("Tên bot cần là alias ASCII, bắt đầu bằng chữ cái.")
         if type(queue_size) is not int or queue_size <= 0:
             raise ValueError("Kích thước queue phải là số nguyên dương.")
+        if router is not None and not isinstance(router, BotRouter):
+            raise TypeError("router phải là thể hiện của BotRouter hoặc None.")
         self.name = name
         self.metrics = metrics if metrics is not None else BotMetrics()
+        self.router = router if router is not None else BotRouter()
         self._storage = storage
         self._proxy = normalize_proxy(proxy)
         self._enable_e2ee = enable_e2ee
         self._reconnect_policy = reconnect_policy
         self._binary_path = binary_path
         self._queue_size = queue_size
+        self._include_self_events = bool(include_self_events)
         self._running = False
         self._lease_deadline: float | None = None
         self._listener: listeningE2EEEvent | None = None
-        self._handler: Callable[[BotMessage], Awaitable[None]] | None = None
+        self._message_handlers: list[Callable[[BotMessage], Awaitable[None]]] = []
 
     @property
     def ready(self) -> bool:
@@ -102,8 +130,115 @@ class MessengerBot:
     def on_message(
         self, handler: Callable[[BotMessage], Awaitable[None]]
     ) -> Callable[[BotMessage], Awaitable[None]]:
-        self._handler = handler
+        """Đăng ký callback nhận `BotMessage` văn bản (hỗ trợ nhiều handler)."""
+        self._message_handlers.append(handler)
         return handler
+
+    def use(self, middleware: Middleware) -> Middleware:
+        return self.router.use(middleware)
+
+    def include_router(self, router: BotRouter) -> BotRouter:
+        return self.router.include_router(router)
+
+    def on_error(self, handler: ErrorHandler) -> ErrorHandler:
+        return self.router.on_error(handler)
+
+    def on_event(
+        self,
+        kind: EventKind,
+        *,
+        when: Predicate | None = None,
+        stop_on_match: bool = False,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.on(kind, when=when, stop_on_match=stop_on_match)
+
+    def command(
+        self,
+        name: str,
+        *,
+        aliases: Iterable[str] = (),
+        prefix: str = "/",
+        e2ee_only: bool = False,
+        regular_only: bool = False,
+        allowed_senders: Iterable[str | int] | None = None,
+        when: Predicate | None = None,
+        stop_on_match: bool = True,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.command(
+            name,
+            aliases=aliases,
+            prefix=prefix,
+            e2ee_only=e2ee_only,
+            regular_only=regular_only,
+            allowed_senders=allowed_senders,
+            when=when,
+            stop_on_match=stop_on_match,
+        )
+
+    def on_text(
+        self,
+        *,
+        pattern: str | re.Pattern[str] | None = None,
+        when: Predicate | None = None,
+        stop_on_match: bool = False,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.on_text(
+            pattern=pattern, when=when, stop_on_match=stop_on_match
+        )
+
+    def on_attachment(
+        self,
+        *,
+        attachment_type: str | None = None,
+        when: Predicate | None = None,
+        stop_on_match: bool = False,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.on_attachment(
+            attachment_type=attachment_type, when=when, stop_on_match=stop_on_match
+        )
+
+    def on_reaction(
+        self,
+        *,
+        emoji: str | None = None,
+        when: Predicate | None = None,
+        stop_on_match: bool = False,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.on_reaction(
+            emoji=emoji, when=when, stop_on_match=stop_on_match
+        )
+
+    def on_edit(
+        self,
+        *,
+        when: Predicate | None = None,
+        stop_on_match: bool = False,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.on_edit(when=when, stop_on_match=stop_on_match)
+
+    def on_unsend(
+        self,
+        *,
+        when: Predicate | None = None,
+        stop_on_match: bool = False,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.on_unsend(when=when, stop_on_match=stop_on_match)
+
+    def on_typing(
+        self,
+        *,
+        when: Predicate | None = None,
+        stop_on_match: bool = False,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.on_typing(when=when, stop_on_match=stop_on_match)
+
+    def on_read_receipt(
+        self,
+        *,
+        when: Predicate | None = None,
+        stop_on_match: bool = False,
+    ) -> Callable[[EventHandler], EventHandler]:
+        return self.router.on_read_receipt(when=when, stop_on_match=stop_on_match)
 
     async def run(self) -> None:
         if self._running:
@@ -146,19 +281,26 @@ class MessengerBot:
 
     async def _run_listener(self, listener: listeningE2EEEvent, actor: str) -> None:
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[BotMessage] = asyncio.Queue()
+        queue: asyncio.Queue[BotEvent] = asyncio.Queue()
         slots = threading.BoundedSemaphore(self._queue_size)
 
-        def forward(event: dict[str, object]) -> None:
-            if self._handler is None or not self._lease_valid():
+        def forward(raw_event: dict[str, object]) -> None:
+            if (
+                not self._message_handlers and not self.router.has_handlers
+            ) or not self._lease_valid():
                 return
-            message = self._message_from_event(event, actor)
-            if message is None:
+            event = parse_bridge_event(
+                self.name,
+                raw_event,
+                actor=actor,
+                include_self=self._include_self_events,
+            )
+            if event is None:
                 return
             if not slots.acquire(blocking=False):
                 self.metrics._dropped_event()
                 return
-            loop.call_soon_threadsafe(queue.put_nowait, message)
+            loop.call_soon_threadsafe(queue.put_nowait, event)
 
         listener.on_message(forward)
         worker = asyncio.create_task(listener.connect_mqtt())
@@ -177,50 +319,47 @@ class MessengerBot:
     def _message_from_event(
         self, event: dict[str, object], actor: str
     ) -> BotMessage | None:
-        kind = event.get("type")
-        data = event.get("data")
-        if kind not in ("message", "e2eeMessage") or not isinstance(data, dict):
-            return None
-        sender = str(data.get("senderId") or "")
-        text = data.get("text")
-        message_id = data.get("id")
-        if (
-            not sender
-            or sender == actor
-            or not isinstance(message_id, str)
-            or not message_id
-            or not isinstance(text, str)
-            or not text.strip()
-        ):
-            return None
-        if kind == "e2eeMessage":
-            chat_jid = data.get("chatJid")
-            if isinstance(chat_jid, str) and chat_jid:
-                return BotMessage(
-                    self.name,
-                    chat_jid,
-                    message_id,
-                    text,
-                    str(data.get("senderJid") or ""),
-                )
-            return None
-        thread_id = data.get("threadId")
-        if type(thread_id) is int and 0 < thread_id < 2**63:
-            return BotMessage(self.name, thread_id, message_id, text)
-        return None
+        parsed = parse_bridge_event(
+            self.name, event, actor=actor, include_self=self._include_self_events
+        )
+        return parsed.to_bot_message() if parsed is not None else None
 
     async def _consume(
-        self, queue: asyncio.Queue[BotMessage], slots: threading.BoundedSemaphore
+        self, queue: asyncio.Queue[BotEvent], slots: threading.BoundedSemaphore
     ) -> None:
         while True:
-            message = await queue.get()
+            event = await queue.get()
             slots.release()
-            handler = self._handler
-            if handler is not None and self._lease_valid():
-                try:
-                    await handler(message)
-                except Exception:
-                    _LOGGER.warning("Bot message handler failed")
+            if not self._lease_valid():
+                continue
+            if self._message_handlers:
+                message = event.to_bot_message()
+                if message is not None:
+                    for handler in tuple(self._message_handlers):
+                        if not self._lease_valid():
+                            break
+                        try:
+                            await handler(message)
+                        except Exception:
+                            _LOGGER.warning("Bot message handler failed")
+            if self.router.has_handlers and self._lease_valid():
+                await self.router.dispatch(event, self)
+
+    def _require_ready_listener(self) -> listeningE2EEEvent:
+        listener = self._listener
+        if listener is None or not self.ready:
+            raise BotError("Bot chưa sẵn sàng gửi tin.")
+        return listener
+
+    def _require_actions(self) -> BridgeActions:
+        listener = self._require_ready_listener()
+        try:
+            actions = listener.actions
+        except (AttributeError, RuntimeError) as error:
+            raise BotError("Bridge actions chưa sẵn sàng.") from error
+        if actions is None:
+            raise BotError("Bridge actions chưa sẵn sàng.")
+        return actions
 
     async def send_text(
         self,
@@ -230,28 +369,269 @@ class MessengerBot:
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
     ) -> dict[str, object]:
-        listener = self._listener
-        if listener is None or not self.ready:
-            raise BotError("Bot chưa sẵn sàng gửi tin.")
+        listener = self._require_ready_listener()
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Cần nội dung tin nhắn.")
-        if type(target) is int and 0 < target < 2**63:
+        is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
+        if not is_e2ee:
+            assert isinstance(target, int)
             return await listener.send_message(target, text, reply_to_id)
-        if isinstance(target, str) and "@" in target and self._enable_e2ee:
-            return await listener.send_e2ee_message(
-                target, text, reply_to_id, reply_to_sender_jid
-            )
-        raise ValueError("Cần thread ID hợp lệ hoặc JID E2EE.")
+        assert isinstance(target, str)
+        return await listener.send_e2ee_message(
+            target, text, reply_to_id, reply_to_sender_jid
+        )
 
-    async def reply(self, message: BotMessage, text: str) -> dict[str, object]:
+    async def reply(
+        self, message: BotMessage | BotEvent, text: str
+    ) -> dict[str, object]:
         if message.account != self.name:
             raise BotError("Tin nhắn thuộc tài khoản khác.")
+        if message.target is None:
+            raise ValueError("Tin nhắn không có đích để phản hồi.")
         return await self.send_text(
             message.target,
             text,
             reply_to_id=message.message_id,
             reply_to_sender_jid=message.sender_jid,
         )
+
+    async def react(
+        self,
+        target: int | str,
+        message_id: str,
+        emoji: str,
+        *,
+        sender_jid: str = "",
+    ) -> dict[str, object]:
+        actions = self._require_actions()
+        is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
+        if not is_e2ee:
+            assert isinstance(target, int)
+            return await actions.send_reaction(target, message_id, emoji)
+        assert isinstance(target, str)
+        return await actions.send_e2ee_reaction(target, message_id, sender_jid, emoji)
+
+    async def edit_message(
+        self, target: int | str, message_id: str, new_text: str
+    ) -> dict[str, object]:
+        if not isinstance(new_text, str) or not new_text.strip():
+            raise ValueError("Cần nội dung tin nhắn mới.")
+        actions = self._require_actions()
+        is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
+        if not is_e2ee:
+            return await actions.edit_message(message_id, new_text)
+        assert isinstance(target, str)
+        return await actions.edit_e2ee_message(target, message_id, new_text)
+
+    async def unsend_message(
+        self, target: int | str, message_id: str
+    ) -> dict[str, object]:
+        actions = self._require_actions()
+        is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
+        if not is_e2ee:
+            return await actions.unsend_message(message_id)
+        assert isinstance(target, str)
+        return await actions.unsend_e2ee_message(target, message_id)
+
+    async def send_typing(
+        self,
+        target: int | str,
+        *,
+        is_typing: bool = True,
+        is_group: bool = False,
+        thread_type: int = 1,
+    ) -> dict[str, object]:
+        actions = self._require_actions()
+        is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
+        if not is_e2ee:
+            assert isinstance(target, int)
+            return await actions.send_typing_indicator(
+                target, is_typing, is_group=is_group, thread_type=thread_type
+            )
+        assert isinstance(target, str)
+        return await actions.send_e2ee_typing(target, is_typing)
+
+    async def mark_read(self, thread_id: int, watermark_ts: int) -> dict[str, object]:
+        if type(thread_id) is not int or not (0 < thread_id < 2**63):
+            raise ValueError("Cần thread ID số nguyên dương hợp lệ.")
+        if type(watermark_ts) is not int or watermark_ts <= 0:
+            raise ValueError("watermark_ts phải là timestamp dương.")
+        actions = self._require_actions()
+        return await actions.mark_read(thread_id, watermark_ts)
+
+    async def send_image(
+        self,
+        target: int | str,
+        data: bytes,
+        *,
+        filename: str = "image.jpg",
+        mime_type: str = "image/jpeg",
+        caption: str = "",
+        width: int = 0,
+        height: int = 0,
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, object]:
+        actions = self._require_actions()
+        is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
+        if not is_e2ee:
+            assert isinstance(target, int)
+            return await actions.send_image(
+                target,
+                data,
+                filename=filename,
+                caption=caption,
+                reply_to_id=reply_to_id,
+            )
+        assert isinstance(target, str)
+        return await actions.send_e2ee_image(
+            target,
+            data,
+            mime_type=mime_type,
+            caption=caption,
+            width=width,
+            height=height,
+            reply_to_id=reply_to_id,
+            reply_to_sender_jid=reply_to_sender_jid,
+        )
+
+    async def send_file(
+        self,
+        target: int | str,
+        data: bytes,
+        filename: str,
+        *,
+        mime_type: str = "application/octet-stream",
+        caption: str = "",
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, object]:
+        actions = self._require_actions()
+        is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
+        if not is_e2ee:
+            assert isinstance(target, int)
+            return await actions.send_file(
+                target,
+                data,
+                filename,
+                mime_type=mime_type,
+                caption=caption,
+                reply_to_id=reply_to_id,
+            )
+        assert isinstance(target, str)
+        return await actions.send_e2ee_document(
+            target,
+            data,
+            filename,
+            mime_type=mime_type,
+            reply_to_id=reply_to_id,
+            reply_to_sender_jid=reply_to_sender_jid,
+        )
+
+    async def send_audio(
+        self,
+        chat_jid: str,
+        data: bytes,
+        *,
+        mime_type: str = "audio/ogg; codecs=opus",
+        duration: int = 0,
+        ptt: bool = True,
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, object]:
+        actions = self._require_actions()
+        if not _validate_target(chat_jid, enable_e2ee=self._enable_e2ee):
+            raise ValueError("send_audio cần JID hội thoại E2EE hợp lệ.")
+        return await actions.send_e2ee_audio(
+            chat_jid,
+            data,
+            mime_type=mime_type,
+            duration=duration,
+            ptt=ptt,
+            reply_to_id=reply_to_id,
+            reply_to_sender_jid=reply_to_sender_jid,
+        )
+
+    async def send_video(
+        self,
+        chat_jid: str,
+        data: bytes,
+        *,
+        mime_type: str = "video/mp4",
+        caption: str = "",
+        width: int = 0,
+        height: int = 0,
+        duration: int = 0,
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, object]:
+        actions = self._require_actions()
+        if not _validate_target(chat_jid, enable_e2ee=self._enable_e2ee):
+            raise ValueError("send_video cần JID hội thoại E2EE hợp lệ.")
+        return await actions.send_e2ee_video(
+            chat_jid,
+            data,
+            mime_type=mime_type,
+            caption=caption,
+            width=width,
+            height=height,
+            duration=duration,
+            reply_to_id=reply_to_id,
+            reply_to_sender_jid=reply_to_sender_jid,
+        )
+
+    async def send_sticker(
+        self,
+        chat_jid: str,
+        data: bytes,
+        *,
+        mime_type: str = "image/webp",
+        width: int = 0,
+        height: int = 0,
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, object]:
+        actions = self._require_actions()
+        if not _validate_target(chat_jid, enable_e2ee=self._enable_e2ee):
+            raise ValueError("send_sticker cần JID hội thoại E2EE hợp lệ.")
+        return await actions.send_e2ee_sticker(
+            chat_jid,
+            data,
+            mime_type=mime_type,
+            width=width,
+            height=height,
+            reply_to_id=reply_to_id,
+            reply_to_sender_jid=reply_to_sender_jid,
+        )
+
+    async def download_attachment(self, attachment: BotAttachment) -> bytes:
+        actions = self._require_actions()
+        if attachment.is_e2ee_downloadable:
+            if not self._enable_e2ee:
+                raise ValueError("E2EE đang tắt trên bot này.")
+            media_type = (
+                "document"
+                if attachment.type == "file"
+                else ("audio" if attachment.type == "voice" else attachment.type)
+            )
+            result = await actions.download_e2ee_media(
+                attachment.direct_path,
+                attachment.media_key,
+                attachment.media_sha256,
+                attachment.media_enc_sha256,
+                media_type,
+                attachment.mime_type,
+                attachment.file_size,
+            )
+            raw = result.get("data")
+            if not isinstance(raw, bytes):
+                raise BotError("Bridge không trả về dữ liệu media hợp lệ.")
+            return raw
+        if attachment.url:
+            if not attachment.url.lower().startswith("https://"):
+                raise ValueError("URL media phải sử dụng HTTPS.")
+            return await actions.download_media(attachment.url)
+        raise ValueError("Attachment không có URL hoặc thông tin giải mã E2EE.")
 
 
 def _storage_identity(

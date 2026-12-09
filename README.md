@@ -7,7 +7,7 @@
 [![Status](https://img.shields.io/badge/status-active-22c55e)](https://github.com/m008v/fbchat-v2)
 [![PyPI](https://img.shields.io/pypi/v/fbchat-v2?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/fbchat-v2/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Source](https://img.shields.io/badge/source-2.3.6-blue)](https://github.com/m008v/fbchat-v2/tree/main)
+[![Source](https://img.shields.io/badge/source-2.4.0-blue)](https://github.com/m008v/fbchat-v2/tree/main)
 [![Issues](https://img.shields.io/github/issues/m008v/fbchat-v2?color=orange)](https://github.com/m008v/fbchat-v2/issues)
 [![License](https://img.shields.io/badge/license-Xem%20LICENSE-lightgrey)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-MinhHuyDev-26A5E4?logo=telegram&logoColor=white)](https://t.me/MinhHuyDev)
@@ -19,7 +19,7 @@
 ---
 
 > [!IMPORTANT]
-> Nhánh `main` (`2.3.6`) dùng `async/await`. Nếu đang dùng bản cũ, bạn cần sửa cách gọi hàm theo ví dụ bên dưới. Muốn giữ code đồng bộ thì dùng bản [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
+> Nhánh `main` (`2.4.0`) dùng `async/await`. Nếu đang dùng bản cũ, bạn cần sửa cách gọi hàm theo ví dụ bên dưới. Muốn giữ code đồng bộ thì dùng bản [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
 
 > [!WARNING]
 > Đây không phải sản phẩm chính thức của Facebook. Nếu cần API chatbot chính thức, xem [Messenger Platform](https://developers.facebook.com/docs/messenger-platform/). `fbchat-v2` dùng tài khoản và cookie Facebook cá nhân, nên có rủi ro với bảo mật phiên và tài khoản. Cân nhắc trước khi sử dụng.
@@ -33,7 +33,7 @@ Mình là MinhHuyDev (`m008v`), tác giả và người duy trì dự án.
 
 Từ 2.3.4, MQTT/E2EE tự nối lại khi mất mạng, phân biệt lỗi cookie và có callback
 trạng thái. Xem [cách cấu hình](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại).
-Để chạy E2EE trên nhánh `main`, build Go bridge `2.3.6` từ cùng mã nguồn.
+Để chạy E2EE trên nhánh `main`, build Go bridge `2.4.0` từ cùng mã nguồn.
 
 Cảm ơn mọi người đã góp ý và báo lỗi. Đây là API không chính thức nên một số chức năng có thể hỏng khi Facebook thay đổi. Nếu gặp lỗi, mở issue trên [GitHub](https://github.com/m008v/fbchat-v2/issues) kèm cách tái hiện và log đã che thông tin nhạy cảm, hoặc nhắn mình qua [Telegram](https://t.me/MinhHuyDev).
 
@@ -82,11 +82,11 @@ Thư viện dùng cookie hoặc thông tin đăng nhập của tài khoản cá 
 - Tạo cuộc thăm dò ý kiến (poll) và lấy metadata của thread.
 
 ### Tính năng Facebook (`_features._facebook`)
-- Thả và gỡ cảm xúc bài viết timeline ([`_reactionPost`](src/fbchat_v2/_features/_facebook/README.md#-tiêu-điểm-_reactionpostpy-tương-tác-cảm-xúc): Like, Love, Care, Haha, Wow, Sad, Angry, Undo).
+- Thả và gỡ cảm xúc bài viết timeline ([`_reactionPost`](https://github.com/m008v/fbchat-v2/blob/main/src/_features/_facebook/README.md#-tiêu-điểm-_reactionpostpy-tương-tác-cảm-xúc): Like, Love, Care, Haha, Wow, Sad, Angry, Undo).
 - Đăng bài (`_createPost`), lưu trữ (`_archivePost`) và xóa bài viết (`_deletePost`).
 - Tìm kiếm người dùng (`_search`), lấy thông tin profile (`_get_user_info`) và quản lý thông báo (`_notification`).
 - Chặn/bỏ chặn (`_blocking`), hủy kết bạn (`_unFriend`), quản lý Marketplace và chế độ Professional.
-- Hướng dẫn chi tiết nằm trong [Tài liệu `fbchat_v2._features._facebook`](src/fbchat_v2/_features/_facebook/README.md).
+- Hướng dẫn chi tiết nằm trong [Tài liệu `fbchat_v2._features._facebook`](https://github.com/m008v/fbchat-v2/blob/main/src/_features/_facebook/README.md).
 
 ### Mới cập nhật
 - Các API chính dùng `async/await`; một số phần compatibility vẫn chạy blocking.
@@ -103,9 +103,9 @@ Codebase chia thành ba tầng. Core quản lý session và HTTP transport; feat
 
 | Tầng | Đường dẫn | Trách nhiệm |
 |---|---|---|
-| Core | `src/fbchat_v2/_core/` | HTTP transport, session, storage, login và utility |
-| Features | `src/fbchat_v2/_features/` | Nghiệp vụ Facebook và quản trị thread |
-| Messaging | `src/fbchat_v2/_messaging/` | Send, listen, E2EE, attachment, reaction, theme và notes |
+| Core | `src/_core/` | HTTP transport, session, storage, login và utility |
+| Features | `src/_features/` | Nghiệp vụ Facebook và quản trị thread |
+| Messaging | `src/_messaging/` | Send, listen, router, E2EE, attachment, reaction, theme và notes |
 
 ```mermaid
 flowchart LR
@@ -308,9 +308,9 @@ Lần build đầu mất vài phút (~300 MB cache Go module). Sau đó binary k
 ```bash
 cd ..
 # Windows
-python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.3.6
+python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.4.0
 # Linux/macOS
-python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.3.6
+python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.4.0
 ```
 
 Nếu binary không nằm ở vị trí mặc định, đặt biến môi trường:
@@ -564,13 +564,13 @@ Event chính:
 | `error` | lỗi bridge/transport | Cần log và giám sát |
 | `bridge_fatal` | số lần retry | Watchdog đã bỏ cuộc |
 
-Các action edit, unsend, typing, mark-read, gửi ảnh/audio và download media nằm trong `BridgeActions`. Cách dùng có trong [tài liệu messaging](src/fbchat_v2/_messaging/README.md).
+Các action edit, unsend, typing, mark-read, gửi ảnh/file/audio/video/sticker và download media nằm trong `BridgeActions` và các helper của `MessengerBot` / `BotContext`. Cách dùng có trong [tài liệu messaging](https://github.com/m008v/fbchat-v2/blob/main/src/_messaging/README.md).
 
 ---
 
 ## 🤖 Bot mẫu
 
-`MessengerBot` kết hợp session, listener và gửi tin. `BotManager` chạy nhiều
+`MessengerBot` kết hợp session, listener, `BotRouter` (nhiều handler, lệnh `@bot.command`, middleware, sub-router, sự kiện reaction/attachment/edit/unsend/typing) và gửi tin/media. `BotManager` chạy nhiều
 tài khoản với proxy cố định và kho phiên riêng. Extra `webhook` cung cấp
 `/healthz`, `/metrics` và ví dụ nhận reply có chữ ký. [Hướng dẫn vận hành](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/operations.md)
 
@@ -599,9 +599,9 @@ Queue của bot chứa tối đa 1000 event và bỏ event cũ nhất khi đầy
 | [E2EE](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md) | Bridge, readiness, reconnect và kiểm thử |
 | [Thao tác Facebook](https://github.com/m008v/fbchat-v2/blob/main/docs/features/facebook-actions.md) | Bài viết, user và quản lý nhóm |
 | [Tra nhanh](https://github.com/m008v/fbchat-v2/blob/main/docs/recipes/cheatsheet.md) | Timeout, migration và cách xử lý lỗi |
-| [Core](src/fbchat_v2/_core/README.md) | Session, HTTP, storage và login |
-| [Features](src/fbchat_v2/_features/README.md) | Facebook feature và thread |
-| [Messaging](src/fbchat_v2/_messaging/README.md) | Send, listener, attachment và E2EE |
+| [Core](https://github.com/m008v/fbchat-v2/blob/main/src/_core/README.md) | Session, HTTP, storage và login |
+| [Features](https://github.com/m008v/fbchat-v2/blob/main/src/_features/README.md) | Facebook feature và thread |
+| [Messaging](https://github.com/m008v/fbchat-v2/blob/main/src/_messaging/README.md) | Send, listener, router, attachment và E2EE |
 | [Bridge E2EE](bridge-e2ee/README.md) | Build, binary discovery và JSON-RPC |
 | [Flowchart](FLOWCHART.md) | Luồng session, HTTP, MQTT, E2EE và shutdown |
 | [Mindmap](mindmap-mermaid.md) | Bản đồ module toàn dự án |
@@ -624,7 +624,7 @@ ruff check src tests scripts
 black --check src tests scripts
 mypy
 python -m build --wheel
-python scripts/verify_distribution.py dist/fbchat_v2-2.3.6-py3-none-any.whl
+python scripts/verify_distribution.py dist/fbchat_v2-2.4.0-py3-none-any.whl
 git diff --check
 ```
 

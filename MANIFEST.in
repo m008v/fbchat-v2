@@ -12,6 +12,7 @@ include pyproject.toml
 
 recursive-include src/fbchat_v2 *.py
 recursive-include src/fbchat_v2 py.typed
+recursive-include src/fbchat_v2 README.md README_EN.md
 
 # Loại các artefact dev/runtime
 exclude src/fbchat_v2/config.json
