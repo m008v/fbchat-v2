@@ -30,6 +30,9 @@ Mục tiêu phát hành kế tiếp: `v2.4.0`.
 ### Changed
 
 - Nâng phiên bản mã nguồn, Go bridge, CI và kiểm tra phân phối lên `2.4.0`.
+- Tách `_listening_e2ee.py` thành năm module đơn trách nhiệm (`_bridge_redaction.py`,
+  `_bridge_errors.py`, `_bridge_binary.py`, `_bridge_process.py`, `_bridge_watchdog.py`)
+  và giữ nguyên toàn bộ public/compat API trên `_listening_e2ee.py`.
 - `MessengerBot.on_message` nay lưu danh sách nhiều callback thay vì ghi đè
   callback trước đó; giữ tương thích ngược hoàn toàn với `BotMessage` và
   `WebhookAdapter`.

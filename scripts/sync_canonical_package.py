@@ -60,12 +60,8 @@ _LAYOUT_REWRITES: dict[Path, tuple[tuple[str, str], ...]] = {
             'os.path.join(os.path.dirname(__file__), "..", "..", "..", ".env")',
         ),
     ),
-    Path("_messaging/_listening_e2ee.py"): (
-        ("project_root = here.parents[2]", "project_root = here.parents[3]"),
-        (
-            "Path(__file__).resolve().parents[2]",
-            "Path(__file__).resolve().parents[3]",
-        ),
+    Path("_messaging/_bridge_binary.py"): (
+        ("return anchor.parents[2]", "return anchor.parents[3]"),
     ),
 }
 

@@ -50,10 +50,17 @@ Module nhận `dataFB` từ `_core`, không tự lưu cookie hay quản lý thô
 ```text
 src/fbchat_v2/_messaging/
 ├── __init__.py
+├── _bot.py                   # MessengerBot và BotManager
+├── _router.py                # BotRouter, BotContext, middleware và parse event
 ├── _send.py                  # Gửi text/attachment thường
 ├── _attachments.py           # Upload file -> attachment ID
 ├── _listening.py             # MQTT listener thường
-├── _listening_e2ee.py        # Bridge process và listener E2EE
+├── _listening_e2ee.py        # Facade listener E2EE tương thích ngược
+├── _bridge_redaction.py      # Che log/secret và kiểm tra event shape
+├── _bridge_errors.py         # Hằng số giao thức và phân loại lỗi bridge
+├── _bridge_binary.py         # Tìm, kiểm tra SHA-256 và tải binary bridge
+├── _bridge_process.py        # Subprocess RPC và luồng pipe stdin/stdout
+├── _bridge_watchdog.py       # Health probe và watchdog respawn generation
 ├── _reconnect.py             # Retry policy và trạng thái kết nối
 ├── _bridge_actions.py        # Action async qua JSON-RPC
 ├── _send_e2ee.py             # Standalone compatibility sender
