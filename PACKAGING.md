@@ -30,12 +30,13 @@ fbchat-v2-pypi/
 
 ## 🚧 Trạng thái
 
-Nhánh `pypi` hiện giữ snapshot phát triển `2.4.0` được đồng bộ từ `main`
-(`b1ad8c9`): 70 file package trong `src/fbchat_v2` (bao gồm `BotRouter`,
-`BotContext`, `BotEvent`, `BotAttachment`, cụm module bridge SRP và
-`_messaging/_webhook_store.py` cho `WebhookAdapter` Redis phân tán, retry
-outbound và `/livez`) cùng `README.md`, `README_EN.md` và `CHANGELOG.md`. Các
-module tiếp tục dùng import `fbchat_v2.*`.
+Nhánh `pypi` đồng bộ từ sdist đã xác minh của phát hành [`v2.4.0`](https://github.com/m008v/fbchat-v2/releases/tag/v2.4.0)
+(tag `v2.4.0` / `d9894ce`, GitHub Release workflow `48389967915`): 70 file package
+trong `src/fbchat_v2` (bao gồm `BotRouter`, `BotContext`, `BotEvent`,
+`BotAttachment`, cụm module bridge SRP, `_messaging/_webhook_store.py` và năm
+digest Go bridge `SHA256SUMS` đã bind trong `_messaging/_bridge_checksums.py`)
+cùng `README.md`, `README_EN.md`, `CHANGELOG.md` và `LICENSE`. Các module tiếp
+tục dùng import `fbchat_v2.*`.
 
 Bản phát hành ổn định gần nhất trên PyPI và GitHub Release vẫn là
 [`v2.3.6`](https://github.com/m008v/fbchat-v2/releases/tag/v2.3.6) (từ tag

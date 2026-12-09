@@ -460,30 +460,36 @@ def test_blocking_sequence_refresh_never_calls_async_transport(monkeypatch) -> N
 def test_bridge_checksum_state_is_consistent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    expected_digests = {
+        "fbchat-bridge-e2ee-darwin-amd64": (
+            "ac569ff57e0c565bcb636ed64c0abd4fa9894201cebb00932b064278dae47b9a"
+        ),
+        "fbchat-bridge-e2ee-darwin-arm64": (
+            "21b31c0c4ec6e64d00e59fcb3a7f9a4f2b4e6f4e1c6281630d54ec4710954f51"
+        ),
+        "fbchat-bridge-e2ee-linux-amd64": (
+            "d25a771c5c3edcec862c028c51336326c0516a1a6c3b2d34df62be46b0df35f0"
+        ),
+        "fbchat-bridge-e2ee-linux-arm64": (
+            "29a65295f981e61b38bee0762fe0750522eb313ce1ed11491f2064bfab98f908"
+        ),
+        "fbchat-bridge-e2ee-windows-amd64.exe": (
+            "f1729defc928b43bd7f81caa4e2612cea1abe6f201a9185c760812334444e0fd"
+        ),
+    }
     assert e2ee._BRIDGE_RELEASE_REPOSITORY == "m008v/fbchat-v2"
     binary_name = "fbchat-bridge-e2ee-windows-amd64.exe"
     monkeypatch.delenv("FBCHAT_E2EE_SHA256", raising=False)
 
-    if e2ee.BRIDGE_RELEASE_VERSION is None:
-        assert e2ee.BRIDGE_SHA256 == {}
-        with pytest.raises(RuntimeError, match="Thiếu checksum"):
-            e2ee._release_version_and_digest(binary_name)
-
-        override_digest = "a" * 64
-        monkeypatch.setenv("FBCHAT_E2EE_SHA256", override_digest)
-        assert e2ee._release_version_and_digest(binary_name) == (
-            "2.4.0",
-            override_digest,
-        )
-    else:
-        assert e2ee.BRIDGE_RELEASE_VERSION == fbchat_v2.__version__ == "2.4.0"
-        assert set(e2ee.BRIDGE_SHA256) == EXPECTED_BRIDGE_ASSETS
-        for digest in e2ee.BRIDGE_SHA256.values():
-            assert re.fullmatch(r"[0-9a-f]{64}", digest)
-        assert e2ee._release_version_and_digest(binary_name) == (
-            "2.4.0",
-            e2ee.BRIDGE_SHA256[binary_name],
-        )
+    assert e2ee.BRIDGE_RELEASE_VERSION == fbchat_v2.__version__ == "2.4.0"
+    assert e2ee.BRIDGE_SHA256 == expected_digests
+    assert set(e2ee.BRIDGE_SHA256) == EXPECTED_BRIDGE_ASSETS
+    for digest in e2ee.BRIDGE_SHA256.values():
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert e2ee._release_version_and_digest(binary_name) == (
+        "2.4.0",
+        expected_digests[binary_name],
+    )
 
 
 def test_namespaced_checkout_resolves_source_and_installed_paths(

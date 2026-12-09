@@ -1,5 +1,17 @@
 # Agent Memories
 
+## 2026-12-10 — Đồng bộ package 2.4.0 đã bind checksum từ GitHub Draft Release
+
+- Đồng bộ 70 file package trong `src/fbchat_v2`, `README.md`, `README_EN.md`,
+  `CHANGELOG.md` và `LICENSE` khớp từng byte với sdist `fbchat_v2-2.4.0.tar.gz`
+  từ GitHub Draft Release `475736678` (tag `v2.4.0` / `d9894ce`, Release run
+  `48389967915`, CI tag run `48389967840`).
+- Năm digest Go bridge trong `src/fbchat_v2/_messaging/_bridge_checksums.py`
+  khớp `SHA256SUMS`; wheel `4b94dd27...` và sdist `71d40d37...` qua Twine
+  strict, `release_artifacts.py verify` và RPC smoke Windows `2.4.0`.
+- Cập nhật `PACKAGING.md` và `tests/test_packaging_regressions.py` kiểm tra
+  chính xác năm SHA-256 của bản `2.4.0` cùng toàn bộ 14 test offline.
+
 ## 2026-12-10 — Đồng bộ Kèo #3 (Redis WebhookAdapter, retry và /livez) sang nhánh pypi
 
 - Đồng bộ toàn bộ 70 file package trong `src/fbchat_v2` từ `build/fbchat_v2`
