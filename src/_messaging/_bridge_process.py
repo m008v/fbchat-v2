@@ -32,7 +32,10 @@ from _messaging._bridge_errors import (
     _BridgeConnectionError,
     _classify_bridge_connection_error,
 )
-from _messaging._bridge_redaction import _is_valid_bridge_event, _redact_bridge_text
+from _messaging._bridge_redaction import (
+    _is_valid_bridge_event,
+    _redact_bridge_text,
+)
 from _messaging._reconnect import ReconnectPolicy
 
 _T = TypeVar("_T")
