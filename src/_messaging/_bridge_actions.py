@@ -8,6 +8,53 @@ from typing import Any
 from _messaging._listening_e2ee import _BridgeProcess
 from _messaging._send_e2ee import normalize_chat_jid
 
+_MAX_MEDIA_BYTES = 100 * 1024 * 1024
+_MAX_FILENAME_LENGTH = 255
+
+
+def _validate_thread_id(thread_id: int) -> int:
+    if type(thread_id) is not int or not (0 < thread_id < 2**63):
+        raise ValueError("thread_id phải là số nguyên dương 64-bit hợp lệ.")
+    return thread_id
+
+
+def _validate_message_id(message_id: str) -> str:
+    if (
+        not isinstance(message_id, str)
+        or not message_id.strip()
+        or any(ord(ch) < 32 for ch in message_id)
+    ):
+        raise ValueError(
+            "message_id phải là chuỗi không rỗng, không chứa ký tự điều khiển."
+        )
+    return message_id
+
+
+def _validate_filename(filename: str) -> str:
+    if not isinstance(filename, str):
+        raise ValueError("filename phải là chuỗi.")
+    clean = filename.strip()
+    if (
+        not clean
+        or len(clean) > _MAX_FILENAME_LENGTH
+        or "/" in clean
+        or "\\" in clean
+        or "\x00" in clean
+        or any(ord(ch) < 32 for ch in clean)
+    ):
+        raise ValueError(
+            "filename không hợp lệ: không được rỗng, chứa ký tự phân tách đường dẫn hoặc điều khiển."
+        )
+    return clean
+
+
+def _encode_media_bytes(data: bytes) -> str:
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ValueError("Dữ liệu media phải là bytes không rỗng.")
+    if len(data) > _MAX_MEDIA_BYTES:
+        raise ValueError("Dữ liệu media vượt quá giới hạn 100 MiB.")
+    return base64.b64encode(bytes(data)).decode("ascii")
+
 
 class BridgeActions:
     def __init__(self, bridge: _BridgeProcess) -> None:
@@ -18,6 +65,56 @@ class BridgeActions:
 
     async def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         return await self._bridge.call(method, params)
+
+    def send_reaction_blocking(
+        self, thread_id: int, message_id: str, emoji: str
+    ) -> dict[str, Any]:
+        return self._call_blocking(
+            "sendReaction",
+            {
+                "threadId": _validate_thread_id(thread_id),
+                "messageId": _validate_message_id(message_id),
+                "emoji": str(emoji),
+            },
+        )
+
+    async def send_reaction(
+        self, thread_id: int, message_id: str, emoji: str
+    ) -> dict[str, Any]:
+        return await self._call(
+            "sendReaction",
+            {
+                "threadId": _validate_thread_id(thread_id),
+                "messageId": _validate_message_id(message_id),
+                "emoji": str(emoji),
+            },
+        )
+
+    def send_e2ee_reaction_blocking(
+        self, chat_jid: str, message_id: str, sender_jid: str, emoji: str
+    ) -> dict[str, Any]:
+        return self._call_blocking(
+            "sendE2EEReaction",
+            {
+                "chatJid": normalize_chat_jid(chat_jid),
+                "messageId": _validate_message_id(message_id),
+                "senderJid": str(sender_jid),
+                "emoji": str(emoji),
+            },
+        )
+
+    async def send_e2ee_reaction(
+        self, chat_jid: str, message_id: str, sender_jid: str, emoji: str
+    ) -> dict[str, Any]:
+        return await self._call(
+            "sendE2EEReaction",
+            {
+                "chatJid": normalize_chat_jid(chat_jid),
+                "messageId": _validate_message_id(message_id),
+                "senderJid": str(sender_jid),
+                "emoji": str(emoji),
+            },
+        )
 
     def edit_message_blocking(self, message_id: str, new_text: str) -> dict[str, Any]:
         return self._call_blocking(
@@ -147,7 +244,7 @@ class BridgeActions:
     ) -> dict[str, Any]:
         return {
             "chatJid": normalize_chat_jid(chat_jid),
-            "data": base64.b64encode(data).decode("ascii"),
+            "data": _encode_media_bytes(data),
             "mimeType": mime_type,
             "duration": duration,
             "ptt": ptt,
@@ -214,7 +311,7 @@ class BridgeActions:
     ) -> dict[str, Any]:
         return {
             "chatJid": normalize_chat_jid(chat_jid),
-            "data": base64.b64encode(data).decode("ascii"),
+            "data": _encode_media_bytes(data),
             "mimeType": mime_type,
             "caption": caption,
             "width": width,
@@ -266,6 +363,306 @@ class BridgeActions:
                 data,
                 mime_type,
                 caption,
+                width,
+                height,
+                reply_to_id,
+                reply_to_sender_jid,
+            ),
+        )
+
+    @staticmethod
+    def _regular_image_params(
+        thread_id: int,
+        data: bytes,
+        filename: str,
+        caption: str,
+        reply_to_id: str,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "threadId": _validate_thread_id(thread_id),
+            "data": _encode_media_bytes(data),
+            "filename": _validate_filename(filename),
+            "caption": caption,
+        }
+        if reply_to_id:
+            params["replyToId"] = reply_to_id
+        return params
+
+    def send_image_blocking(
+        self,
+        thread_id: int,
+        data: bytes,
+        filename: str = "image.jpg",
+        caption: str = "",
+        reply_to_id: str = "",
+    ) -> dict[str, Any]:
+        return self._call_blocking(
+            "sendImage",
+            self._regular_image_params(thread_id, data, filename, caption, reply_to_id),
+        )
+
+    async def send_image(
+        self,
+        thread_id: int,
+        data: bytes,
+        filename: str = "image.jpg",
+        caption: str = "",
+        reply_to_id: str = "",
+    ) -> dict[str, Any]:
+        return await self._call(
+            "sendImage",
+            self._regular_image_params(thread_id, data, filename, caption, reply_to_id),
+        )
+
+    @staticmethod
+    def _regular_file_params(
+        thread_id: int,
+        data: bytes,
+        filename: str,
+        mime_type: str,
+        caption: str,
+        reply_to_id: str,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "threadId": _validate_thread_id(thread_id),
+            "data": _encode_media_bytes(data),
+            "filename": _validate_filename(filename),
+            "mimeType": mime_type,
+            "caption": caption,
+        }
+        if reply_to_id:
+            params["replyToId"] = reply_to_id
+        return params
+
+    def send_file_blocking(
+        self,
+        thread_id: int,
+        data: bytes,
+        filename: str,
+        mime_type: str = "application/octet-stream",
+        caption: str = "",
+        reply_to_id: str = "",
+    ) -> dict[str, Any]:
+        return self._call_blocking(
+            "sendFile",
+            self._regular_file_params(
+                thread_id, data, filename, mime_type, caption, reply_to_id
+            ),
+        )
+
+    async def send_file(
+        self,
+        thread_id: int,
+        data: bytes,
+        filename: str,
+        mime_type: str = "application/octet-stream",
+        caption: str = "",
+        reply_to_id: str = "",
+    ) -> dict[str, Any]:
+        return await self._call(
+            "sendFile",
+            self._regular_file_params(
+                thread_id, data, filename, mime_type, caption, reply_to_id
+            ),
+        )
+
+    @staticmethod
+    def _e2ee_document_params(
+        chat_jid: str,
+        data: bytes,
+        filename: str,
+        mime_type: str,
+        reply_to_id: str,
+        reply_to_sender_jid: str,
+    ) -> dict[str, Any]:
+        return {
+            "chatJid": normalize_chat_jid(chat_jid),
+            "data": _encode_media_bytes(data),
+            "filename": _validate_filename(filename),
+            "mimeType": mime_type,
+            "replyToId": reply_to_id,
+            "replyToSenderJid": reply_to_sender_jid,
+        }
+
+    def send_e2ee_document_blocking(
+        self,
+        chat_jid: str,
+        data: bytes,
+        filename: str,
+        mime_type: str = "application/octet-stream",
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, Any]:
+        return self._call_blocking(
+            "sendE2EEDocument",
+            self._e2ee_document_params(
+                chat_jid,
+                data,
+                filename,
+                mime_type,
+                reply_to_id,
+                reply_to_sender_jid,
+            ),
+        )
+
+    async def send_e2ee_document(
+        self,
+        chat_jid: str,
+        data: bytes,
+        filename: str,
+        mime_type: str = "application/octet-stream",
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, Any]:
+        return await self._call(
+            "sendE2EEDocument",
+            self._e2ee_document_params(
+                chat_jid,
+                data,
+                filename,
+                mime_type,
+                reply_to_id,
+                reply_to_sender_jid,
+            ),
+        )
+
+    @staticmethod
+    def _e2ee_video_params(
+        chat_jid: str,
+        data: bytes,
+        mime_type: str,
+        caption: str,
+        width: int,
+        height: int,
+        duration: int,
+        reply_to_id: str,
+        reply_to_sender_jid: str,
+    ) -> dict[str, Any]:
+        return {
+            "chatJid": normalize_chat_jid(chat_jid),
+            "data": _encode_media_bytes(data),
+            "mimeType": mime_type,
+            "caption": caption,
+            "width": width,
+            "height": height,
+            "duration": duration,
+            "replyToId": reply_to_id,
+            "replyToSenderJid": reply_to_sender_jid,
+        }
+
+    def send_e2ee_video_blocking(
+        self,
+        chat_jid: str,
+        data: bytes,
+        mime_type: str = "video/mp4",
+        caption: str = "",
+        width: int = 0,
+        height: int = 0,
+        duration: int = 0,
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, Any]:
+        return self._call_blocking(
+            "sendE2EEVideo",
+            self._e2ee_video_params(
+                chat_jid,
+                data,
+                mime_type,
+                caption,
+                width,
+                height,
+                duration,
+                reply_to_id,
+                reply_to_sender_jid,
+            ),
+        )
+
+    async def send_e2ee_video(
+        self,
+        chat_jid: str,
+        data: bytes,
+        mime_type: str = "video/mp4",
+        caption: str = "",
+        width: int = 0,
+        height: int = 0,
+        duration: int = 0,
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, Any]:
+        return await self._call(
+            "sendE2EEVideo",
+            self._e2ee_video_params(
+                chat_jid,
+                data,
+                mime_type,
+                caption,
+                width,
+                height,
+                duration,
+                reply_to_id,
+                reply_to_sender_jid,
+            ),
+        )
+
+    @staticmethod
+    def _e2ee_sticker_params(
+        chat_jid: str,
+        data: bytes,
+        mime_type: str,
+        width: int,
+        height: int,
+        reply_to_id: str,
+        reply_to_sender_jid: str,
+    ) -> dict[str, Any]:
+        return {
+            "chatJid": normalize_chat_jid(chat_jid),
+            "data": _encode_media_bytes(data),
+            "mimeType": mime_type,
+            "width": width,
+            "height": height,
+            "replyToId": reply_to_id,
+            "replyToSenderJid": reply_to_sender_jid,
+        }
+
+    def send_e2ee_sticker_blocking(
+        self,
+        chat_jid: str,
+        data: bytes,
+        mime_type: str = "image/webp",
+        width: int = 0,
+        height: int = 0,
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, Any]:
+        return self._call_blocking(
+            "sendE2EESticker",
+            self._e2ee_sticker_params(
+                chat_jid,
+                data,
+                mime_type,
+                width,
+                height,
+                reply_to_id,
+                reply_to_sender_jid,
+            ),
+        )
+
+    async def send_e2ee_sticker(
+        self,
+        chat_jid: str,
+        data: bytes,
+        mime_type: str = "image/webp",
+        width: int = 0,
+        height: int = 0,
+        reply_to_id: str = "",
+        reply_to_sender_jid: str = "",
+    ) -> dict[str, Any]:
+        return await self._call(
+            "sendE2EESticker",
+            self._e2ee_sticker_params(
+                chat_jid,
+                data,
+                mime_type,
                 width,
                 height,
                 reply_to_id,

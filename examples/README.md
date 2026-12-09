@@ -73,6 +73,16 @@ lại khi kết quả gửi là `unknown`. Lượt chờ native reconnect không
 TCP connect của Go; xem [ReconnectPolicy](../docs/messaging/e2ee.md#tự-nối-lại).
 Device mặc định chỉ nằm trong RAM; process bridge mất thì mẫu không tự pair lại.
 
+## 05: Bot framework với `MessengerBot` và `BotRouter`
+
+```powershell
+python examples/05_framework_bot.py
+```
+
+Mẫu [`05_framework_bot.py`](05_framework_bot.py) dùng kho phiên của CLI (`fbchat login`)
+và minh họa `BotRouter`, middleware gắn quyền `FB_ADMIN_IDS`, lệnh `/ping` (alias `/p`),
+`/echo`, `/status`, cùng handler cho ảnh đính kèm và reaction.
+
 ## Dừng và phạm vi sử dụng
 
 Nhấn Ctrl+C để hủy task và chờ thư viện đóng listener/bridge. Chỉ chạy một bot

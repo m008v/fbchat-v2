@@ -7,7 +7,7 @@
 [![Status](https://img.shields.io/badge/status-active-22c55e)](https://github.com/m008v/fbchat-v2)
 [![PyPI](https://img.shields.io/pypi/v/fbchat-v2?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/fbchat-v2/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Source](https://img.shields.io/badge/source-2.3.6-blue)](https://github.com/m008v/fbchat-v2/tree/main)
+[![Source](https://img.shields.io/badge/source-2.4.0-blue)](https://github.com/m008v/fbchat-v2/tree/main)
 [![Issues](https://img.shields.io/github/issues/m008v/fbchat-v2?color=orange)](https://github.com/m008v/fbchat-v2/issues)
 [![License](https://img.shields.io/badge/license-See%20LICENSE-lightgrey)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-MinhHuyDev-26A5E4?logo=telegram&logoColor=white)](https://t.me/MinhHuyDev)
@@ -20,7 +20,7 @@
 
 
 > [!IMPORTANT]
-> The `main` branch (`2.3.6`) uses `async/await`. If you're upgrading from an older version, update your function calls using the examples below. To keep using the synchronous API, use [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
+> The `main` branch (`2.4.0`) uses `async/await`. If you're upgrading from an older version, update your function calls using the examples below. To keep using the synchronous API, use [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
 
 > [!WARNING]
 > This is not an official Facebook product. For the official chatbot API, see [Messenger Platform](https://developers.facebook.com/docs/messenger-platform/). `fbchat-v2` uses personal Facebook accounts and session cookies, which carries risks for your session credentials and account. Consider those risks before using it.
@@ -36,7 +36,7 @@ I'm MinhHuyDev (`m008v`), the author and maintainer of this project.
 Version 2.3.4 adds MQTT/E2EE reconnect support: network retries, separate
 authentication failures, and connection-state callbacks.
 See the [configuration guide](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại).
-To run E2EE on `main`, build the `2.3.6` Go bridge from the same source.
+To run E2EE on `main`, build the `2.4.0` Go bridge from the same source.
 
 Thanks to everyone who has shared ideas and reported bugs. This is an unofficial API, so features can break when Facebook changes. If you run into a problem, open an issue on [GitHub](https://github.com/m008v/fbchat-v2/issues) with reproduction steps and redacted logs, or reach me on [Telegram](https://t.me/MinhHuyDev).
 
@@ -89,11 +89,11 @@ The library uses a personal account's cookies or login credentials rather than t
 
 ### Facebook Features (`_features._facebook`)
 
-- React and unreact to timeline posts ([`_reactionPost`](src/fbchat_v2/_features/_facebook/README_EN.md#-spotlight-_reactionpostpy-post-reactions): Like, Love, Care, Haha, Wow, Sad, Angry, Undo).
+- React and unreact to timeline posts ([`_reactionPost`](https://github.com/m008v/fbchat-v2/blob/main/src/_features/_facebook/README_EN.md#-spotlight-_reactionpostpy-post-reactions): Like, Love, Care, Haha, Wow, Sad, Angry, Undo).
 - Create posts (`_createPost`), archive posts (`_archivePost`), and delete posts (`_deletePost`).
 - Search users (`_search`), fetch profile info (`_get_user_info`), and manage notifications (`_notification`).
 - Block/unblock (`_blocking`), unfriend users (`_unFriend`), and manage Marketplace and Professional Mode.
-- See the [Facebook Features Documentation](src/fbchat_v2/_features/_facebook/README_EN.md) for usage details.
+- See the [Facebook Features Documentation](https://github.com/m008v/fbchat-v2/blob/main/src/_features/_facebook/README_EN.md) for usage details.
 
 ### Recently Updated
 
@@ -111,9 +111,9 @@ The codebase has three layers. Core manages sessions and HTTP transport; feature
 
 | Layer | Path | Responsibility |
 |---|---|---|
-| Core | `src/fbchat_v2/_core/` | HTTP transport, session, storage, login, and utilities |
-| Features | `src/fbchat_v2/_features/` | Facebook business features and thread administration |
-| Messaging | `src/fbchat_v2/_messaging/` | Send, listen, E2EE, attachment, reaction, theme, and notes |
+| Core | `src/_core/` | HTTP transport, session, storage, login, and utilities |
+| Features | `src/_features/` | Facebook business features and thread administration |
+| Messaging | `src/_messaging/` | Send, listen, router, E2EE, attachment, reaction, theme, and notes |
 
 ```mermaid
 flowchart LR
@@ -315,9 +315,9 @@ The first build may take a few minutes and about 300 MB of Go module cache. Afte
 ```bash
 cd ..
 # Windows
-python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.3.6
+python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.4.0
 # Linux/macOS
-python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.3.6
+python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.4.0
 ```
 
 If the binary is not in the default location, set the environment variable:
@@ -571,13 +571,13 @@ Main events:
 | `error` | bridge/transport error | Should be logged and monitored |
 | `bridge_fatal` | retry count | Watchdog gave up |
 
-`BridgeActions` provides edit, unsend, typing, mark-read, image/audio sending, and media download actions. See the [messaging documentation](src/fbchat_v2/_messaging/README.md) for usage details.
+`BridgeActions` and `MessengerBot` / `BotContext` provide edit, unsend, reaction, typing, mark-read, image/file/audio/video/sticker sending, and media download actions. See the [messaging documentation](https://github.com/m008v/fbchat-v2/blob/main/src/_messaging/README.md) for usage details.
 
 ---
 
 ## 🤖 Sample Bot
 
-`MessengerBot` manages sessions, listeners, and sends. `BotManager` runs
+`MessengerBot` manages sessions, listeners, `BotRouter` (multiple handlers, `@bot.command`, middleware, sub-routers, reaction/attachment/edit/unsend/typing events), and messaging actions. `BotManager` runs
 multiple accounts with separate session storage and fixed proxies. The
 `webhook` extra includes `/healthz`, `/metrics`, and a signed reply example.
 [Operations guide](https://github.com/m008v/fbchat-v2/blob/main/docs/getting-started/operations.md)
@@ -607,9 +607,9 @@ The bot queue holds up to 1000 events and drops the oldest event when full. This
 | [E2EE](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md) | Bridge, readiness, reconnect and testing (Vietnamese) |
 | [Facebook actions](https://github.com/m008v/fbchat-v2/blob/main/docs/features/facebook-actions.md) | Posts, users and group management (Vietnamese) |
 | [Cheatsheet](https://github.com/m008v/fbchat-v2/blob/main/docs/recipes/cheatsheet.md) | Timeouts, migration and troubleshooting (Vietnamese) |
-| [Core](src/fbchat_v2/_core/README.md) | Session, HTTP, storage, and login |
-| [Features](src/fbchat_v2/_features/README.md) | Facebook features and threads |
-| [Messaging](src/fbchat_v2/_messaging/README.md) | Send, listener, attachment, and E2EE |
+| [Core](https://github.com/m008v/fbchat-v2/blob/main/src/_core/README.md) | Session, HTTP, storage, and login |
+| [Features](https://github.com/m008v/fbchat-v2/blob/main/src/_features/README.md) | Facebook features and threads |
+| [Messaging](https://github.com/m008v/fbchat-v2/blob/main/src/_messaging/README.md) | Send, listener, router, attachment, and E2EE |
 | [Bridge E2EE](bridge-e2ee/README.md) | Build, binary discovery, and JSON-RPC |
 | [Flowchart](FLOWCHART.md) | Session, HTTP, MQTT, E2EE, and shutdown flow |
 | [Mindmap](mindmap-mermaid.md) | Codebase-wide module map |
@@ -632,7 +632,7 @@ ruff check src tests scripts
 black --check src tests scripts
 mypy
 python -m build --wheel
-python scripts/verify_distribution.py dist/fbchat_v2-2.3.6-py3-none-any.whl
+python scripts/verify_distribution.py dist/fbchat_v2-2.4.0-py3-none-any.whl
 git diff --check
 ```
 

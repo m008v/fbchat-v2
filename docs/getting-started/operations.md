@@ -2,9 +2,13 @@
 
 ## Một hoặc nhiều tài khoản
 
-`MessengerBot` quản lý vòng đời session và listener cho một tài khoản. Hàm
-`on_message` nhận tin văn bản từ người khác. `reply` dùng lại đích và ID tin
-đã nhận. Khi tự gửi bằng `send_text`, truyền thread ID dạng số cho tin thường
+`MessengerBot` quản lý vòng đời session, router sự kiện và listener cho một tài
+khoản. `on_message` hỗ trợ đăng ký nhiều callback nhận tin văn bản từ người khác.
+Từ `2.4.0`, `MessengerBot` tích hợp sẵn `BotRouter`, middleware, sub-router và
+`BotContext` để xử lý lệnh (`@bot.command`), tệp đính kèm (`@bot.on_attachment`),
+cảm xúc (`@bot.on_reaction`), sửa/thu hồi (`@bot.on_edit`, `@bot.on_unsend`),
+trạng thái đang nhập (`@bot.on_typing`) và đã xem (`@bot.on_read_receipt`).
+Khi tự gửi bằng `send_text`, truyền thread ID dạng số cho tin thường
 hoặc JID dạng chuỗi cho E2EE.
 
 ```python
@@ -52,10 +56,47 @@ Worker dừng khi mất lease và chỉ nhả lease của chính mình sau khi l
 dừng. `RedisSessionStorage` lưu phiên bằng key riêng cho mỗi alias. Ứng dụng
 quản lý vòng đời Redis client. Quota vẫn nằm trong tiến trình đang giữ lease.
 
+## Router sự kiện, lệnh và middleware
+
+Dùng `BotRouter` cùng `BotContext` để tách nhóm lệnh, gắn middleware kiểm tra
+quyền hoặc thao tác trực tiếp qua Go bridge (`reply`, `react`, `typing`, `edit`,
+`unsend`, `send_image`, `send_file`, `download_attachment`):
+
+```python
+from fbchat_v2 import BotContext, BotRouter, EnvSessionStorage, MessengerBot
+
+admin_router = BotRouter()
+
+
+@admin_router.command("ping", aliases=("p",))
+async def handle_ping(ctx: BotContext) -> None:
+    await ctx.typing(True)
+    await ctx.react("👍")
+    await ctx.reply("pong")
+
+
+@admin_router.on_attachment(attachment_type="image")
+async def handle_image(ctx: BotContext) -> None:
+    raw = await ctx.download_attachment()
+    await ctx.reply(f"Đã nhận ảnh ({len(raw)} byte).")
+
+
+bot = MessengerBot("support", storage=EnvSessionStorage("FB_COOKIES"))
+bot.include_router(admin_router)
+
+
+@bot.use
+async def guard(ctx: BotContext, call_next) -> None:
+    ctx.state["account"] = ctx.event.account
+    await call_next()
+```
+
+Xem ví dụ hoàn chỉnh trong [examples/05_framework_bot.py](../../examples/05_framework_bot.py).
+
 ## Health và metrics
 
 `create_health_app(manager)` trong `fbchat_v2.webhook` tạo hai route. Chạy
-`python -m pip install -e ".[webhook]"` từ checkout để cài HTTP adapter.
+`python -m pip install "fbchat-v2[webhook]"` (hoặc `python -m pip install -e ".[webhook]"` khi chạy từ checkout) để cài HTTP adapter.
 
 | Route | Phản hồi |
 |---|---|
@@ -103,7 +144,7 @@ muốn xuất trạng thái sang OpenTelemetry.
 ## Webhook và nhận reply
 
 Ví dụ `examples/04_webhook_bot.py` dùng kho phiên của CLI. Sau khi cài
-`python -m pip install -e ".[encrypted-storage,webhook]"` và đăng nhập, cấp `FB_WEBHOOK_URL`
+`python -m pip install "fbchat-v2[encrypted-storage,webhook]"` (hoặc `-e ".[encrypted-storage,webhook]"` từ checkout) và đăng nhập, cấp `FB_WEBHOOK_URL`
 cùng `FB_WEBHOOK_SECRET` từ secret manager rồi chạy ví dụ. App lắng nghe
 `127.0.0.1:8765`. Route metrics và health phù hợp với mạng vận hành riêng.
 

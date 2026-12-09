@@ -51,7 +51,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
-from typing import Any, Optional, TypeGuard, TypeVar
+from typing import TYPE_CHECKING, Any, Optional, TypeGuard, TypeVar
 from urllib.parse import unquote, urlparse
 
 import httpx
@@ -63,6 +63,9 @@ from _core._metrics import BotMetrics
 from _core._transport import AccountTransport
 from _core._utils import parse_cookie_string
 from _messaging._bridge_checksums import BRIDGE_RELEASE_VERSION, BRIDGE_SHA256
+
+if TYPE_CHECKING:
+    from _messaging._bridge_actions import BridgeActions
 from _messaging._reconnect import (
     ConnectionStateTracker,
     ReconnectPolicy,
@@ -2833,6 +2836,13 @@ class listeningE2EEEvent:
         if bridge is None or stopped:
             raise RuntimeError("Chưa kết nối — gọi connect_mqtt() trước.")
         return bridge
+
+    @property
+    def actions(self) -> BridgeActions:
+        """Trả về BridgeActions gắn với tiến trình bridge đang hoạt động."""
+        from _messaging._bridge_actions import BridgeActions
+
+        return BridgeActions(self._require_bridge())
 
     def send_message_blocking(
         self, thread_id: int, text: str, reply_to_id: str = ""
