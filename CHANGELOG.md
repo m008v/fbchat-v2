@@ -9,6 +9,28 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+### Added
+
+- Thêm đường hầm proxy thuần Python (`src/_messaging/_mqtt_proxy.py`) hỗ trợ
+  HTTP CONNECT (kèm Basic Auth) và SOCKS5 (RFC 1928/1929, phân giải tên miền
+  từ xa `ATYP=0x03` chống rò DNS) cho kết nối MQTT WebSocket mà không cần cài
+  thêm `PySocks`.
+- Bổ sung bộ API bất đồng bộ cho `E2EESendAPI` (`aconnect`, `asend`,
+  `asend_to_user`, `areply`, `aclose`, cùng `async with`), đồng thời giữ
+  nguyên tương thích ngược cho toàn bộ hàm đồng bộ cũ.
+
+### Fixed
+
+- Bịt lỗ hổng rò IP trực tiếp (proxy bypass) trên `listeningEvent`,
+  `editMessage`, `changeTheme`, `E2EESendAPI` (standalone mode) và
+  `listeningE2EEEvent`: tự động kế thừa proxy từ `AccountTransport`, từ chối
+  cấu hình proxy xung đột, và fail-closed rõ ràng với `https://` trên MQTT
+  hoặc bridge thiếu capability `accountProxy`.
+- Gắn cơ chế bảo vệ của `AccountTransport` (kiểm tra khớp cookie phiên,
+  `SendRateLimit` theo tài khoản/hội thoại, `Retry-After` cooldown, khóa
+  `auth_required` khi nhận `rc=4/5` và fail-closed `account_closed`) vào các
+  luồng MQTT listener và publish `/ls_req` (`_editMessage`, `_changeTheme`).
+
 ## [2.4.0] - 2026-12-10
 
 ### Added

@@ -35,6 +35,18 @@ def current_account_transport() -> AccountTransport | None:
     return _ACTIVE_TRANSPORT.get()
 
 
+def resolve_account_proxy(
+    explicit_proxy: str | None = None,
+    *,
+    transport: AccountTransport | None = None,
+) -> str | None:
+    """Giải quyết proxy hiệu lực và ngăn ghi đè khác với AccountTransport."""
+    active = transport if transport is not None else current_account_transport()
+    if active is not None:
+        return active._resolve_proxy(explicit_proxy)
+    return normalize_proxy(explicit_proxy)
+
+
 def normalize_proxy(value: str | None) -> str | None:
     """Hỗ trợ URL proxy cố định và định dạng ip:port cũ."""
     if value is None:

@@ -344,20 +344,61 @@ class AccountTransport:
             raise TransportError("session_token_expired", session_refreshed=True)
         return response
 
+    def _resolve_proxy(self, explicit_proxy: str | None = None) -> str | None:
+        if self._client is None:
+            raise TransportError("account_closed")
+        normalized = normalize_proxy(explicit_proxy)
+        if normalized is not None and normalized != self._proxy:
+            raise ValueError("Cấu hình proxy/TLS thuộc AccountTransport của phiên.")
+        return self._proxy
+
+    def _validate_session_cookies(self, cookies: object, *, message: str) -> None:
+        parsed: Mapping[str, Any] | None
+        if isinstance(cookies, str):
+            parsed = parse_cookie_string(cookies)
+        elif isinstance(cookies, Mapping):
+            parsed = cookies
+        else:
+            parsed = None
+        session_cookies = self._cookies
+        if (
+            parsed is None
+            or not session_cookies
+            or any(parsed.get(key) != session_cookies[key] for key in ("c_user", "xs"))
+        ):
+            raise ValueError(message)
+
+    def _admit_mqtt_connect(self, data_fb: Mapping[str, Any]) -> str | None:
+        if self._client is None:
+            raise TransportError("account_closed")
+        self._validate_session_cookies(
+            data_fb.get("cookieFacebook") if isinstance(data_fb, Mapping) else None,
+            message="MQTT không khớp cookie của phiên đang mở.",
+        )
+        self._traffic.admit(allow_during_cooldown=True)
+        return self._proxy
+
+    def _admit_mqtt_publish(
+        self, data_fb: Mapping[str, Any], *, target: object = None
+    ) -> str | None:
+        if self._client is None:
+            raise TransportError("account_closed")
+        self._validate_session_cookies(
+            data_fb.get("cookieFacebook") if isinstance(data_fb, Mapping) else None,
+            message="MQTT không khớp cookie của phiên đang mở.",
+        )
+        key = thread_key(target)
+        self._traffic.admit((key,) if key else ())
+        return self._proxy
+
     def _admit_bridge_rpc(self, method: str, params: Mapping[str, object]) -> None:
         if method in {"hello", "isConnected", "disconnect"}:
             return
         if method == "newClient":
-            cookies = params.get("cookies")
-            session_cookies = self._cookies
-            if (
-                not isinstance(cookies, Mapping)
-                or not session_cookies
-                or any(
-                    cookies.get(key) != session_cookies[key] for key in ("c_user", "xs")
-                )
-            ):
-                raise ValueError("Bridge không khớp cookie của phiên đang mở.")
+            self._validate_session_cookies(
+                params.get("cookies"),
+                message="Bridge không khớp cookie của phiên đang mở.",
+            )
         if method in _BRIDGE_SEND_METHODS:
             target = thread_key(params.get("chatJid") or params.get("threadId"))
             self._traffic.admit((target,) if target else ())

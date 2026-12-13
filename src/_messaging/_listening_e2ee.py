@@ -50,7 +50,11 @@ import httpx  # noqa: F401 - giữ module attribute cho test monkeypatch
 
 from _core import __version__ as _PACKAGE_VERSION  # noqa: F401
 from _core._console import safe_print as _safe_print
-from _core._http import normalize_proxy
+from _core._http import (
+    current_account_transport,
+    normalize_proxy,
+    resolve_account_proxy,
+)
 from _core._metrics import BotMetrics
 from _core._utils import parse_cookie_string
 from _messaging import _bridge_binary
@@ -105,6 +109,7 @@ from _messaging._reconnect import (
 )
 
 if TYPE_CHECKING:
+    from _core._transport import AccountTransport
     from _messaging._bridge_actions import BridgeActions
 
 _THIS_MODULE = sys.modules[__name__]
@@ -250,6 +255,7 @@ class listeningE2EEEvent:
         self.debug_errors = debug_errors
         self._binary_path_override = binary_path
         self._proxy = normalize_proxy(proxy)
+        self._account_transport: AccountTransport | None = current_account_transport()
         self._metrics = metrics
         if reconnect_policy is not None and not isinstance(
             reconnect_policy, ReconnectPolicy
@@ -437,6 +443,8 @@ class listeningE2EEEvent:
         self._claim_run(cancelled=_cancelled, claimed=_claimed)
         bridge: _BridgeProcess | None = None
         try:
+            transport = current_account_transport() or self._account_transport
+            effective_proxy = resolve_account_proxy(self._proxy, transport=transport)
             binary = (
                 Path(self._binary_path_override)
                 if self._binary_path_override
@@ -447,6 +455,12 @@ class listeningE2EEEvent:
                 log_stderr=self.debug_errors,
                 reconnect_policy=self.reconnect_policy,
             )
+            if (
+                transport is not None
+                and hasattr(bridge, "_account_transport")
+                and bridge._account_transport is None
+            ):
+                bridge._account_transport = transport
             bridge._metrics = self._metrics
             bridge._send_permitted = self._send_permitted
             with self._lifecycle_lock:
@@ -462,8 +476,8 @@ class listeningE2EEEvent:
             }
             if self.device_path:
                 cfg["devicePath"] = self.device_path
-            if self._proxy is not None:
-                cfg["proxy"] = self._proxy
+            if effective_proxy is not None:
+                cfg["proxy"] = effective_proxy
 
             bridge.connect_client(
                 cfg,

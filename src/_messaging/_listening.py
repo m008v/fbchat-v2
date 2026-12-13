@@ -27,14 +27,20 @@ import threading
 import time
 from collections import OrderedDict
 from queue import Empty, Full, Queue
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import paho.mqtt.client as mqtt
 
 from _core._console import safe_print as _safe_print
+from _core._http import (
+    current_account_transport,
+    normalize_proxy,
+    resolve_account_proxy,
+)
 from _core._utils import generate_client_id, generate_session_id, json_minimal
 from _features._thread import _all_thread_data
+from _messaging._mqtt_proxy import configure_mqtt_proxy, parse_mqtt_proxy
 from _messaging._reconnect import (
     ConnectionCallback,
     ConnectionFailure,
@@ -43,6 +49,9 @@ from _messaging._reconnect import (
     classify_connection_error,
     finish_listener_worker,
 )
+
+if TYPE_CHECKING:
+    from _core._transport import AccountTransport
 
 DEFAULT_MESSAGE_QUEUE_MAXSIZE = 1000
 _CONNECT_TIMEOUT_SECONDS = 5.0
@@ -60,6 +69,7 @@ class listeningEvent:
         *,
         reconnect_policy: ReconnectPolicy | None = None,
         on_connection_state: ConnectionCallback | None = None,
+        proxy: str | None = None,
     ) -> None:
         try:
             queue_size = int(message_queue_maxsize)
@@ -86,6 +96,11 @@ class listeningEvent:
         ):
             raise TypeError("reconnect_policy must be a ReconnectPolicy or None")
         self.reconnect_policy = reconnect_policy or ReconnectPolicy()
+        self._proxy = normalize_proxy(proxy)
+        if self._proxy is not None:
+            parse_mqtt_proxy(self._proxy)
+        self._account_transport: AccountTransport | None = current_account_transport()
+        self._resolved_proxy: str | None = self._proxy
         self._connection_tracker = ConnectionStateTracker(on_connection_state)
         self._run_lock = threading.Lock()
         self._client_lock = threading.Lock()
@@ -107,6 +122,19 @@ class listeningEvent:
         self, callback: ConnectionCallback | None
     ) -> None:
         self._connection_tracker.set_callback(callback)
+
+    def _active_transport(self) -> AccountTransport | None:
+        return current_account_transport() or self._account_transport
+
+    def _prepare_mqtt_transport(self) -> str | None:
+        transport = self._active_transport()
+        effective_proxy = resolve_account_proxy(self._proxy, transport=transport)
+        if transport is not None:
+            transport._admit_mqtt_connect(self.dataFB)
+        if effective_proxy is not None:
+            parse_mqtt_proxy(effective_proxy)
+        self._resolved_proxy = effective_proxy
+        return effective_proxy
 
     def _is_current_client(self, client: mqtt.Client) -> bool:
         with self._client_lock:
@@ -344,6 +372,10 @@ class listeningEvent:
             )
             if reason != "network":
                 self._fatal_reason = reason
+                if reason == "auth_required":
+                    transport = self._active_transport()
+                    if transport is not None:
+                        transport._require_auth()
                 self._connection_tracker.update(
                     "auth_required" if reason == "auth_required" else "fatal", reason
                 )
@@ -412,6 +444,10 @@ class listeningEvent:
         )
         if reason != "network":
             self._fatal_reason = reason
+            if reason == "auth_required":
+                transport = self._active_transport()
+                if transport is not None:
+                    transport._require_auth()
             self._connection_tracker.update(
                 "auth_required" if reason == "auth_required" else "fatal", reason
             )
@@ -463,6 +499,13 @@ class listeningEvent:
         client._connect_timeout = _CONNECT_TIMEOUT_SECONDS
         client.tls_set(cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLS_CLIENT)
         client.tls_insecure_set(False)
+        effective_proxy = (
+            self._resolved_proxy
+            if self._resolved_proxy is not None
+            else resolve_account_proxy(self._proxy, transport=self._active_transport())
+        )
+        if effective_proxy is not None:
+            configure_mqtt_proxy(client, effective_proxy)
         client.on_connect = self._on_connect
         client.on_message = self._on_message
         client.on_disconnect = self._on_disconnect
@@ -508,6 +551,7 @@ class listeningEvent:
                 client: mqtt.Client | None = None
                 reason = "network"
                 try:
+                    self._prepare_mqtt_transport()
                     client = self._build_client()
                     with self._client_lock:
                         self.mqtt = client
