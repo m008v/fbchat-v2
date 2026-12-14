@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 
+from fbchat_v2._core._http import current_account_transport, resolve_account_proxy
 from fbchat_v2._core._utils import (
     formAll,
     mainRequests,
@@ -40,6 +41,7 @@ from fbchat_v2._messaging._editMessage import (
     _json,
     _publish_ls_requests,
 )
+from fbchat_v2._messaging._mqtt_proxy import parse_mqtt_proxy
 
 THEME_LIST_FRIENDLY_NAME = "MWPThreadThemeQuery_AllThemesQuery"
 THEME_LIST_DOC_ID = 24474714052117636
@@ -106,9 +108,14 @@ def _post_graphql(
     variables: dict[str, Any],
     timeout: int = GRAPHQL_TIMEOUT,
     retries: int = GRAPHQL_RETRIES,
+    *,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     request_args = _build_graphql_request(dataFB, friendly_name, doc_id, variables)
     request_args["timeout"] = timeout
+    effective_proxy = resolve_account_proxy(proxy)
+    if effective_proxy is not None and current_account_transport() is None:
+        request_args["proxy"] = effective_proxy
 
     last_error: httpx.HTTPError | None = None
     for attempt in range(retries + 1):
@@ -149,10 +156,15 @@ async def _post_graphql_async(
     variables: dict[str, Any],
     timeout: int = GRAPHQL_TIMEOUT,
     retries: int = GRAPHQL_RETRIES,
+    *,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     """Async version của _post_graphql."""
     request_args = _build_graphql_request(dataFB, friendly_name, doc_id, variables)
     request_args["timeout"] = timeout
+    effective_proxy = resolve_account_proxy(proxy)
+    if effective_proxy is not None and current_account_transport() is None:
+        request_args["proxy"] = effective_proxy
 
     last_error: httpx.HTTPError | None = None
     for attempt in range(retries + 1):
@@ -228,12 +240,15 @@ def _normalize_theme(themeData: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _listThemes_blocking(dataFB: dict[str, Any]) -> dict[str, Any]:
+def _listThemes_blocking(
+    dataFB: dict[str, Any], *, proxy: str | None = None
+) -> dict[str, Any]:
     resData = _post_graphql(
         dataFB,
         THEME_LIST_FRIENDLY_NAME,
         THEME_LIST_DOC_ID,
         {"version": "default"},
+        proxy=proxy,
     )
 
     if resData.get("errors"):
@@ -291,8 +306,14 @@ def _match_theme(themes: list[dict[str, Any]], themeName: str) -> dict[str, Any]
     )
 
 
-def _findTheme_blocking(dataFB: dict[str, Any], themeName: str) -> dict[str, Any]:
-    listed = _listThemes_blocking(dataFB)
+def _findTheme_blocking(
+    dataFB: dict[str, Any], themeName: str, *, proxy: str | None = None
+) -> dict[str, Any]:
+    listed = (
+        _listThemes_blocking(dataFB, proxy=proxy)
+        if proxy is not None
+        else _listThemes_blocking(dataFB)
+    )
     if listed.get("error"):
         return listed
 
@@ -362,6 +383,8 @@ def _changeTheme_blocking(
     themeName: str,
     initiatorID: str | None = None,
     timeout: int = _DEFAULT_TIMEOUT,
+    *,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     if not threadID:
         return _error_response("threadID is required.")
@@ -371,15 +394,29 @@ def _changeTheme_blocking(
         )
 
     if str(themeName).strip().lower() == "list":
-        return _listThemes_blocking(dataFB)
+        return (
+            _listThemes_blocking(dataFB, proxy=proxy)
+            if proxy is not None
+            else _listThemes_blocking(dataFB)
+        )
 
-    themeResult = _findTheme_blocking(dataFB, themeName)
+    effective_proxy = resolve_account_proxy(proxy)
+    if effective_proxy is not None:
+        parse_mqtt_proxy(effective_proxy)
+
+    themeResult = (
+        _findTheme_blocking(dataFB, themeName, proxy=proxy)
+        if proxy is not None
+        else _findTheme_blocking(dataFB, themeName)
+    )
     if themeResult.get("error"):
         return themeResult
 
     theme = themeResult["data"]
     contexts = _build_theme_contexts(threadID, theme["id"])
-    published = _publish_ls_requests(dataFB, contexts, timeout=timeout)
+    published = _publish_ls_requests(
+        dataFB, contexts, timeout=timeout, proxy=proxy, target=threadID
+    )
     if published.get("error"):
         return published
 
@@ -399,12 +436,15 @@ def _changeTheme_blocking(
     }
 
 
-async def listThemes(dataFB: dict[str, Any]) -> dict[str, Any]:
+async def listThemes(
+    dataFB: dict[str, Any], *, proxy: str | None = None
+) -> dict[str, Any]:
     resData = await _post_graphql_async(
         dataFB,
         THEME_LIST_FRIENDLY_NAME,
         THEME_LIST_DOC_ID,
         {"version": "default"},
+        proxy=proxy,
     )
 
     if resData.get("errors"):
@@ -429,11 +469,17 @@ async def listThemes(dataFB: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def findTheme(dataFB: dict[str, Any], themeName: str) -> dict[str, Any]:
+async def findTheme(
+    dataFB: dict[str, Any], themeName: str, *, proxy: str | None = None
+) -> dict[str, Any]:
     if not themeName:
         return _error_response("themeName cannot be empty.")
 
-    listResult = await listThemes(dataFB)
+    listResult = (
+        await listThemes(dataFB, proxy=proxy)
+        if proxy is not None
+        else await listThemes(dataFB)
+    )
     if listResult.get("error"):
         return listResult
 
@@ -455,6 +501,8 @@ async def changeTheme(
     themeName: str,
     initiatorID: str | None = None,
     timeout: int = _DEFAULT_TIMEOUT,
+    *,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     if not threadID:
         return _error_response("threadID is required.")
@@ -464,15 +512,29 @@ async def changeTheme(
         )
 
     if str(themeName).strip().lower() == "list":
-        return await listThemes(dataFB)
+        return (
+            await listThemes(dataFB, proxy=proxy)
+            if proxy is not None
+            else await listThemes(dataFB)
+        )
 
-    themeResult = await findTheme(dataFB, themeName)
+    effective_proxy = resolve_account_proxy(proxy)
+    if effective_proxy is not None:
+        parse_mqtt_proxy(effective_proxy)
+
+    themeResult = (
+        await findTheme(dataFB, themeName, proxy=proxy)
+        if proxy is not None
+        else await findTheme(dataFB, themeName)
+    )
     if themeResult.get("error"):
         return themeResult
 
     theme = themeResult["data"]
     contexts = _build_theme_contexts(threadID, theme["id"])
-    published = await asyncio.to_thread(_publish_ls_requests, dataFB, contexts, timeout)
+    published = await asyncio.to_thread(
+        _publish_ls_requests, dataFB, contexts, timeout, proxy=proxy, target=threadID
+    )
     if published.get("error"):
         return published
 
@@ -500,18 +562,32 @@ async def func(
     **kwargs: Any,
 ) -> dict[str, Any]:
     action = (action or "set").lower()
+    proxy = kwargs.get("proxy")
     if str(threadID or "").strip().lower() == "list" and themeName is None:
-        return await listThemes(dataFB)
+        return (
+            await listThemes(dataFB, proxy=proxy)
+            if proxy is not None
+            else await listThemes(dataFB)
+        )
     if action == "list" or str(themeName or "").strip().lower() == "list":
-        return await listThemes(dataFB)
+        return (
+            await listThemes(dataFB, proxy=proxy)
+            if proxy is not None
+            else await listThemes(dataFB)
+        )
     if action == "find":
-        return await findTheme(dataFB, themeName or "")
+        return (
+            await findTheme(dataFB, themeName or "", proxy=proxy)
+            if proxy is not None
+            else await findTheme(dataFB, themeName or "")
+        )
     return await changeTheme(
         dataFB,
         threadID or "",
         themeName or "",
         initiatorID=kwargs.get("initiatorID"),
         timeout=kwargs.get("timeout", _DEFAULT_TIMEOUT),
+        proxy=proxy,
     )
 
 

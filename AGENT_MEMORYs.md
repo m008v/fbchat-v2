@@ -1,5 +1,18 @@
 # Agent Memories
 
+## 2026-12-14 — Đồng bộ bản phát triển 2.4.1 sang nhánh pypi
+
+- Đồng bộ 71 file trong `src/fbchat_v2` từ đầu ra đã kiểm tra của checkout
+  `main`, gồm router E2EE, proxy MQTT và API gửi bất đồng bộ. Cập nhật metadata,
+  README hai ngôn ngữ, changelog, `PACKAGING.md` và test hồi quy.
+- `compileall`, Ruff, Black, mypy, 17 test package và 29 test receipt đều đạt.
+  Wheel và sdist qua `twine check --strict`, khớp từng byte của 71 file package
+  và cài được trong hai môi trường sạch. Cả hai trả về `fbchat 2.4.1` và chỉ
+  duyệt 256 phần tử khi nhận 100.000 ID trùng, rỗng hoặc sai kiểu.
+- Quét UTF-8 và mojibake trên các file đồng bộ không phát hiện lỗi. Chưa
+  phát hành. Khi có GitHub Draft Release `v2.4.1`, cần đồng bộ lại từ sdist
+  đã xác minh đủ năm checksum bridge trước khi upload PyPI.
+
 ## 2026-12-10 — Xác nhận phát hành PyPI và GitHub Release v2.4.0 thành công
 
 - Công khai GitHub Release `v2.4.0` (`475736678`) làm bản `Latest` và upload

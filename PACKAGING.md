@@ -30,21 +30,18 @@ fbchat-v2-pypi/
 
 ## 🚧 Trạng thái
 
-Nhánh `pypi` đồng bộ từ sdist đã xác minh của phát hành [`v2.4.0`](https://github.com/m008v/fbchat-v2/releases/tag/v2.4.0)
-(tag `v2.4.0` / `d9894ce`, GitHub Release workflow `48389967915`): 70 file package
-trong `src/fbchat_v2` (bao gồm `BotRouter`, `BotContext`, `BotEvent`,
-`BotAttachment`, cụm module bridge SRP, `_messaging/_webhook_store.py` và năm
-digest Go bridge `SHA256SUMS` đã bind trong `_messaging/_bridge_checksums.py`)
-cùng `README.md`, `README_EN.md`, `CHANGELOG.md` và `LICENSE`. Các module tiếp
-tục dùng import `fbchat_v2.*`.
+Nhánh `pypi` đang ở bản phát triển `2.4.1`. Thư mục `src/fbchat_v2` gồm 71 file
+đồng bộ từ `build/fbchat_v2` của checkout `main`. Bản này bổ sung proxy MQTT,
+API bất đồng bộ của `E2EESendAPI` và phân biệt các sự kiện giao, đọc, phát
+nội dung E2EE. Router bỏ qua xác nhận từ thiết bị của chính tài khoản theo
+mặc định, xét tối đa 256 phần tử đầu và giữ tối đa 64 ID hợp lệ khác nhau.
 
-Bản phát hành ổn định gần nhất trên PyPI và GitHub Release vẫn là
-[`v2.3.6`](https://github.com/m008v/fbchat-v2/releases/tag/v2.3.6) (từ tag
-`v2.3.6` / `15d045e`). Vì chưa tạo tag `v2.4.0`, file
-`_messaging/_bridge_checksums.py` hiện ở trạng thái chưa bind digest
-(`BRIDGE_RELEASE_VERSION = None`, `BRIDGE_SHA256 = {}`). **Không upload bản
-build cục bộ từ snapshot này lên PyPI** — khi phát hành `v2.4.0`, cần lấy
-sdist đã xác minh từ workflow GitHub Release kèm đủ 5 mã `SHA256SUMS` trước.
+Bản phát hành trước là [`v2.4.0`](https://github.com/m008v/fbchat-v2/releases/tag/v2.4.0).
+Checksum bridge của bản đó chỉ dùng cho `2.4.0`. Trong bản phát triển `2.4.1`,
+`_messaging/_bridge_checksums.py` có `BRIDGE_RELEASE_VERSION = None` và
+`BRIDGE_SHA256 = {}`. **Không upload bản build cục bộ lên PyPI.** Khi có
+GitHub Draft Release `v2.4.1`, đồng bộ lại từ sdist đã xác minh đủ năm
+checksum bridge theo quy trình bên dưới.
 
 Ở checkout main, code package được sinh vào `build/fbchat_v2` khi cài/build,
 không còn được track trong `src/fbchat_v2`. Khi đồng bộ development sang đây,
@@ -65,7 +62,7 @@ Workflow tạo release ở trạng thái draft để xác minh artifact và đ�
 nhánh `pypi` trước khi công khai. Chỉ lấy source từ sdist đã đối chiếu metadata,
 `SHA256SUMS-python` và checksum năm bridge nhúng trong package với manifest
 `SHA256SUMS`. Không chép source từ một working tree chưa bind checksum để
-upload PyPI, kể cả khi version đã là `2.4.0`. Sau khi nhánh `pypi` được
+upload PyPI, kể cả khi version đã là `2.4.1`. Sau khi nhánh `pypi` được
 commit/push cho bản phát hành, công khai GitHub Release và upload đúng hai
 artifact đã xác minh lên PyPI; không build lại.
 
@@ -82,12 +79,12 @@ python -m venv .venv
 pip install --upgrade pip build twine
 
 # Build thử vào thư mục rỗng riêng cho đúng version
-python -m build --outdir .artifacts/v2.4.0-local
+python -m build --outdir .artifacts/v2.4.1-local
 
-# Kết quả nằm ở .artifacts/v2.4.0-local/
-ls .artifacts/v2.4.0-local/
-# fbchat_v2-2.4.0-py3-none-any.whl
-# fbchat_v2-2.4.0.tar.gz
+# Kết quả nằm ở .artifacts/v2.4.1-local/
+ls .artifacts/v2.4.1-local/
+# fbchat_v2-2.4.1-py3-none-any.whl
+# fbchat_v2-2.4.1.tar.gz
 ```
 
 ## 🧪 Test cài thử
@@ -96,7 +93,7 @@ ls .artifacts/v2.4.0-local/
 deactivate
 python -m venv .venv-test
 .venv-test\Scripts\activate
-pip install .artifacts/v2.4.0-local/fbchat_v2-2.4.0-py3-none-any.whl
+pip install .artifacts/v2.4.1-local/fbchat_v2-2.4.1-py3-none-any.whl
 
 python -c "import fbchat_v2; print(fbchat_v2.__version__)"
 ```
@@ -109,21 +106,21 @@ Nếu cần kiểm tra thao tác upload bằng bản build thử, dùng TestPyPI
 Kết quả này không thay thế việc xác minh artifact production.
 
 ```powershell
-twine upload --repository testpypi .artifacts/v2.4.0-local/fbchat_v2-2.4.0-py3-none-any.whl .artifacts/v2.4.0-local/fbchat_v2-2.4.0.tar.gz
+twine upload --repository testpypi .artifacts/v2.4.1-local/fbchat_v2-2.4.1-py3-none-any.whl .artifacts/v2.4.1-local/fbchat_v2-2.4.1.tar.gz
 pip install --index-url https://test.pypi.org/simple/ fbchat-v2
 ```
 
 ### PyPI thật
 
-Tải đúng wheel và sdist từ GitHub Release vào `.artifacts/v2.4.0/`.
+Tải đúng wheel và sdist từ GitHub Release vào `.artifacts/v2.4.1/`.
 Đối chiếu cả hai file với `SHA256SUMS-python`, kiểm tra metadata bằng Twine 7
 và xác nhận checksum bridge nhúng trong package khớp `SHA256SUMS` của release
 trước khi upload. Chỉ truyền đúng hai đường dẫn dưới đây, không dùng wildcard
 trên thư mục có thể chứa artifact cũ.
 
 ```powershell
-twine check --strict .artifacts/v2.4.0/fbchat_v2-2.4.0-py3-none-any.whl .artifacts/v2.4.0/fbchat_v2-2.4.0.tar.gz
-twine upload --non-interactive -u __token__ .artifacts/v2.4.0/fbchat_v2-2.4.0-py3-none-any.whl .artifacts/v2.4.0/fbchat_v2-2.4.0.tar.gz
+twine check --strict .artifacts/v2.4.1/fbchat_v2-2.4.1-py3-none-any.whl .artifacts/v2.4.1/fbchat_v2-2.4.1.tar.gz
+twine upload --non-interactive -u __token__ .artifacts/v2.4.1/fbchat_v2-2.4.1-py3-none-any.whl .artifacts/v2.4.1/fbchat_v2-2.4.1.tar.gz
 ```
 
 Không rebuild hai artifact production từ checkout này. Dùng credential đã

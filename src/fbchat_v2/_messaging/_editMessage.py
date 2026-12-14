@@ -20,21 +20,24 @@ Author: @m008v (MinhHuyDev)
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import ssl
-import asyncio
 from threading import Event
 from typing import Any, TypedDict
 from urllib.parse import urlparse
 
 import paho.mqtt.client as mqtt
 
+from fbchat_v2._core._http import current_account_transport, resolve_account_proxy
 from fbchat_v2._core._utils import (
     generate_session_id,
     generate_client_id,
     gen_threading_id,
     json_minimal,
 )
+from fbchat_v2._messaging._mqtt_proxy import configure_mqtt_proxy, parse_mqtt_proxy
 
 APP_ID = "2220391788200892"
 LS_TOPIC = "/ls_req"
@@ -97,7 +100,9 @@ def _build_ls_context(
     }
 
 
-def _make_mqtt_client(dataFB: dict[str, Any]) -> mqtt.Client:
+def _make_mqtt_client(
+    dataFB: dict[str, Any], *, proxy: str | None = None
+) -> mqtt.Client:
     session_id = generate_session_id()
     chat_on = json_minimal(True)
     user = {
@@ -129,6 +134,8 @@ def _make_mqtt_client(dataFB: dict[str, Any]) -> mqtt.Client:
     )
     client.tls_set(cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLS_CLIENT)
     client.tls_insecure_set(False)
+    if proxy is not None:
+        configure_mqtt_proxy(client, proxy)
     client.username_pw_set(username=json_minimal(user))
     client.ws_set_options(
         path=f"{parsed_host.path}?{parsed_host.query}",
@@ -147,11 +154,21 @@ def _publish_ls_requests(
     dataFB: dict[str, Any],
     contexts: dict[str, Any] | list[dict[str, Any]],
     timeout: int = _DEFAULT_TIMEOUT,
+    *,
+    proxy: str | None = None,
+    target: object = None,
 ) -> dict[str, Any]:
     if isinstance(contexts, dict):
         contexts = [contexts]
     if not contexts:
         return _error_response("No LS request context to publish.")
+
+    transport = current_account_transport()
+    effective_proxy = resolve_account_proxy(proxy, transport=transport)
+    if effective_proxy is not None:
+        parse_mqtt_proxy(effective_proxy)
+    if transport is not None:
+        transport._admit_mqtt_publish(dataFB, target=target)
 
     connected = Event()
     published = Event()
@@ -159,7 +176,7 @@ def _publish_ls_requests(
         "published": 0,
         "errors": [],
     }
-    client = _make_mqtt_client(dataFB)
+    client = _make_mqtt_client(dataFB, proxy=effective_proxy)
 
     def on_connect(
         client: mqtt.Client, userdata: Any, flags: Any, rc: Any, properties: Any = None
@@ -233,14 +250,10 @@ def _publish_ls_requests(
     except Exception as exc:
         return _error_response("MQTT request failed.", {"exception": str(exc)})
     finally:
-        try:
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
             client.disconnect()
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
             client.loop_stop()
-        except Exception:
-            pass
 
 
 def _build_edit_context(messageID: str, newText: str) -> dict[str, Any]:
@@ -265,6 +278,8 @@ def _editMessage_blocking(
     messageID: str,
     newText: str,
     timeout: int = _DEFAULT_TIMEOUT,
+    *,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     if not messageID:
         return _error_response("messageID is required.")
@@ -272,7 +287,7 @@ def _editMessage_blocking(
         return _error_response("newText is required.")
 
     context = _build_edit_context(messageID, newText)
-    published = _publish_ls_requests(dataFB, context, timeout=timeout)
+    published = _publish_ls_requests(dataFB, context, timeout=timeout, proxy=proxy)
     if published.get("error"):
         return published
 
@@ -292,9 +307,11 @@ async def editMessage(
     messageID: str,
     newText: str,
     timeout: int = _DEFAULT_TIMEOUT,
+    *,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
     return await asyncio.to_thread(
-        _editMessage_blocking, dataFB, messageID, newText, timeout
+        _editMessage_blocking, dataFB, messageID, newText, timeout, proxy=proxy
     )
 
 
@@ -303,8 +320,10 @@ async def func(
     messageID: str,
     newText: str,
     timeout: int = _DEFAULT_TIMEOUT,
+    *,
+    proxy: str | None = None,
 ) -> dict[str, Any]:
-    return await editMessage(dataFB, messageID, newText, timeout=timeout)
+    return await editMessage(dataFB, messageID, newText, timeout=timeout, proxy=proxy)
 
 
 """ Hướng dẫn sử dụng (Tutorial)

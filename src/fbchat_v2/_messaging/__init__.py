@@ -32,6 +32,7 @@ __all__ = [
     "_editMessage",
     "_listening",
     "_listening_e2ee",
+    "_mqtt_proxy",
     "_reactions",
     "_reconnect",
     "_router",

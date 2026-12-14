@@ -7,7 +7,8 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from itertools import islice
+from typing import Any, Literal, Protocol, get_args
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -18,10 +19,23 @@ EventKind = Literal[
     "unsend",
     "typing",
     "read_receipt",
+    "delivery_receipt",
+    "played_receipt",
 ]
-_EVENT_KINDS: frozenset[str] = frozenset(
-    {"message", "reaction", "edit", "unsend", "typing", "read_receipt"}
-)
+_EVENT_KINDS: frozenset[str] = frozenset(get_args(EventKind))
+# whatsmeow dùng chuỗi rỗng cho ReceiptTypeDelivered. Thiếu trường type là lỗi.
+_E2EE_RECEIPT_KINDS: dict[str, EventKind] = {
+    "": "delivery_receipt",
+    "read": "read_receipt",
+    "played": "played_receipt",
+    "sender": "delivery_receipt",
+    "read-self": "read_receipt",
+    "played-self": "played_receipt",
+}
+_SELF_RECEIPT_TYPES = frozenset({"sender", "read-self", "played-self"})
+_MAX_RECEIPT_IDS = 64
+_MAX_RECEIPT_IDS_SCANNED = 256
+_RECEIPT_ID_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _MAX_ATTACHMENTS = 64
 _MAX_COMMAND_LENGTH = 32
 _MAX_PREFIX_LENGTH = 4
@@ -55,6 +69,23 @@ def _optional_float(value: object) -> float | None:
 
 def _clean_str(value: object) -> str:
     return value if isinstance(value, str) else ""
+
+
+def _parse_receipt_ids(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    ids: dict[str, None] = {}
+    for value in islice(raw, _MAX_RECEIPT_IDS_SCANNED):
+        # Kiểm tra trước khi strip() xóa tab hoặc dấu xuống dòng ở hai đầu.
+        if not isinstance(value, str) or _RECEIPT_ID_CONTROL.search(value):
+            continue
+        message_id = value.strip()
+        if not message_id:
+            continue
+        ids[message_id] = None
+        if len(ids) == _MAX_RECEIPT_IDS:
+            break
+    return tuple(ids)
 
 
 def _sender_str(value: object) -> str:
@@ -179,6 +210,8 @@ class BotEvent:
     thread_name: str = field(default="", repr=False)
     thread_type: int = 0
     e2ee: bool = False
+    message_ids: tuple[str, ...] = field(default=(), repr=False)
+    receipt_type: str | None = None
 
     @property
     def has_text(self) -> bool:
@@ -389,6 +422,7 @@ def parse_bridge_event(
         return BotEvent(
             account=account,
             kind="read_receipt",
+            receipt_type="read",
             target=receipt_target,
             sender_id=sender_id,
             watermark_ts=_non_negative_int(data.get("readWatermarkTimestampMs")),
@@ -397,23 +431,31 @@ def parse_bridge_event(
         )
 
     if kind == "e2eeReceipt":
+        receipt_type = data.get("type")
+        if not isinstance(receipt_type, str):
+            return None
+        receipt_kind = _E2EE_RECEIPT_KINDS.get(receipt_type)
+        if receipt_kind is None:
+            return None
         sender_jid = _clean_str(data.get("sender"))
-        if not include_self and _is_self_sender("", sender_jid, actor):
+        if not include_self and (
+            receipt_type in _SELF_RECEIPT_TYPES
+            or _is_self_sender("", sender_jid, actor)
+        ):
             return None
         chat_target = _valid_chat_jid(data.get("chat"))
         if chat_target is None:
             return None
-        message_ids = data.get("messageIds")
-        first_mid = (
-            _clean_str(message_ids[0])
-            if isinstance(message_ids, list) and message_ids
-            else ""
-        )
+        message_ids = _parse_receipt_ids(data.get("messageIds"))
+        if not message_ids:
+            return None
         return BotEvent(
             account=account,
-            kind="read_receipt",
+            kind=receipt_kind,
+            receipt_type="delivered" if receipt_type == "" else receipt_type,
             target=chat_target,
-            message_id=first_mid,
+            message_id=message_ids[0],
+            message_ids=message_ids,
             sender_jid=sender_jid,
             timestamp_ms=envelope_ts,
             e2ee=True,
