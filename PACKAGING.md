@@ -30,18 +30,20 @@ fbchat-v2-pypi/
 
 ## 🚧 Trạng thái
 
-Nhánh `pypi` đang ở bản phát triển `2.4.1`. Thư mục `src/fbchat_v2` gồm 71 file
-đồng bộ từ `build/fbchat_v2` của checkout `main`. Bản này bổ sung proxy MQTT,
-API bất đồng bộ của `E2EESendAPI` và phân biệt các sự kiện giao, đọc, phát
-nội dung E2EE. Router bỏ qua xác nhận từ thiết bị của chính tài khoản theo
-mặc định, xét tối đa 256 phần tử đầu và giữ tối đa 64 ID hợp lệ khác nhau.
+Nhánh `pypi` đã đồng bộ byte-for-byte từ sdist đã xác minh của phát hành
+[`v2.4.1`](https://github.com/m008v/fbchat-v2/releases/tag/v2.4.1)
+(tag `v2.4.1` / `b3a3686`, GitHub Release workflow `49353014553`): 71 file package
+trong `src/fbchat_v2` (bao gồm `_messaging/_mqtt_proxy.py`, API bất đồng bộ của
+`E2EESendAPI`, phân loại đầy đủ `delivery_receipt` / `read_receipt` /
+`played_receipt` và năm digest Go bridge `SHA256SUMS` đã bind trong
+`_messaging/_bridge_checksums.py`) cùng `README.md`, `README_EN.md`,
+`CHANGELOG.md` và `LICENSE`.
 
 Bản phát hành trước là [`v2.4.0`](https://github.com/m008v/fbchat-v2/releases/tag/v2.4.0).
-Checksum bridge của bản đó chỉ dùng cho `2.4.0`. Trong bản phát triển `2.4.1`,
-`_messaging/_bridge_checksums.py` có `BRIDGE_RELEASE_VERSION = None` và
-`BRIDGE_SHA256 = {}`. **Không upload bản build cục bộ lên PyPI.** Khi có
-GitHub Draft Release `v2.4.1`, đồng bộ lại từ sdist đã xác minh đủ năm
-checksum bridge theo quy trình bên dưới.
+Checksum bridge trong `_messaging/_bridge_checksums.py` đã được bind cứng cho
+`2.4.1` từ workflow Release `49353014553`. **Không upload bản build cục bộ lên
+PyPI.** Chỉ upload đúng hai artifact `.whl` và `.tar.gz` đã tải từ GitHub
+Release `v2.4.1` sau khi đối chiếu `SHA256SUMS-python`.
 
 Ở checkout main, code package được sinh vào `build/fbchat_v2` khi cài/build,
 không còn được track trong `src/fbchat_v2`. Khi đồng bộ development sang đây,

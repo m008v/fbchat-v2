@@ -1,5 +1,17 @@
 # Agent Memories
 
+## 2026-12-15 — Đồng bộ package 2.4.1 đã bind checksum từ GitHub Draft Release
+
+- Đồng bộ 71 file package trong `src/fbchat_v2`, `README.md`, `README_EN.md`,
+  `CHANGELOG.md` và `LICENSE` khớp từng byte với sdist `fbchat_v2-2.4.1.tar.gz`
+  từ GitHub Draft Release `482067703` (tag `v2.4.1` / `b3a3686`, Release run
+  `49353014553`, CI tag run `49353014570`).
+- Năm digest Go bridge trong `src/fbchat_v2/_messaging/_bridge_checksums.py`
+  khớp `SHA256SUMS`; wheel `2f521b03...` và sdist `6b8e7bb6...` qua Twine
+  strict, `release_artifacts.py verify` và RPC smoke Windows `2.4.1`.
+- Cập nhật `PACKAGING.md` và `tests/test_packaging_regressions.py` kiểm tra
+  chính xác năm SHA-256 của bản `2.4.1`.
+
 ## 2026-12-14 — Đồng bộ bản phát triển 2.4.1 sang nhánh pypi
 
 - Đồng bộ 71 file trong `src/fbchat_v2` từ đầu ra đã kiểm tra của checkout

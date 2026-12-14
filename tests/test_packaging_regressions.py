@@ -6,6 +6,7 @@ import base64
 import hashlib
 import importlib
 import importlib.util
+import re
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -482,22 +483,38 @@ def test_blocking_sequence_refresh_never_calls_async_transport(monkeypatch) -> N
     assert listener.fbt == {"last_seq_id": 42}
 
 
-def test_development_bridge_requires_an_explicit_checksum(
+def test_bridge_checksum_state_is_consistent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    expected_digests = {
+        "fbchat-bridge-e2ee-darwin-amd64": (
+            "05e63c85675a364fef8e88112f21024bdebb2b6c115b94428663445a292f91cc"
+        ),
+        "fbchat-bridge-e2ee-darwin-arm64": (
+            "12778e4c5dcae670b10e92b31222afc199b65cacf896e9287f43473e35892d81"
+        ),
+        "fbchat-bridge-e2ee-linux-amd64": (
+            "7dc9c94c075c3c3ccdc5bad87330a7d24ed3b116a64e75329efb0d466c090705"
+        ),
+        "fbchat-bridge-e2ee-linux-arm64": (
+            "4afb00727a2e47dfcc866d9b38ba8ed21391e4fee7584f1682982552952fdf4e"
+        ),
+        "fbchat-bridge-e2ee-windows-amd64.exe": (
+            "7321eae66d12bc232f99097ccec5e1ab1b9a63c07a9eed4e5bd7c19c6ad4d239"
+        ),
+    }
     assert e2ee._BRIDGE_RELEASE_REPOSITORY == "m008v/fbchat-v2"
-    assert e2ee.BRIDGE_RELEASE_VERSION is None
-    assert e2ee.BRIDGE_SHA256 == {}
-
+    binary_name = "fbchat-bridge-e2ee-windows-amd64.exe"
     monkeypatch.delenv("FBCHAT_E2EE_SHA256", raising=False)
-    for asset in EXPECTED_BRIDGE_ASSETS:
-        with pytest.raises(RuntimeError, match="Thiếu checksum SHA-256"):
-            e2ee._release_version_and_digest(asset)
 
-    monkeypatch.setenv("FBCHAT_E2EE_SHA256", "a" * 64)
-    assert e2ee._release_version_and_digest("fbchat-bridge-e2ee-windows-amd64.exe") == (
+    assert e2ee.BRIDGE_RELEASE_VERSION == fbchat_v2.__version__ == "2.4.1"
+    assert e2ee.BRIDGE_SHA256 == expected_digests
+    assert set(e2ee.BRIDGE_SHA256) == EXPECTED_BRIDGE_ASSETS
+    for digest in e2ee.BRIDGE_SHA256.values():
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert e2ee._release_version_and_digest(binary_name) == (
         "2.4.1",
-        "a" * 64,
+        expected_digests[binary_name],
     )
 
 

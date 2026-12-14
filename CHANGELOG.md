@@ -9,6 +9,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-15
+
 ### Added
 
 - Thêm đường hầm proxy thuần Python (`src/_messaging/_mqtt_proxy.py`) hỗ trợ
@@ -18,6 +20,12 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 - Bổ sung bộ API bất đồng bộ cho `E2EESendAPI` (`aconnect`, `asend`,
   `asend_to_user`, `areply`, `aclose`, cùng `async with`), đồng thời giữ
   nguyên tương thích ngược cho toàn bộ hàm đồng bộ cũ.
+
+### Changed
+
+- Nâng toolchain Go bridge và Docker image lên Go `1.26.12` cùng
+  `golang.org/x/net v0.64.0` (và các module phụ thuộc `x/crypto`, `x/sys`,
+  `x/text` tương ứng) để xử lý `GO-2026-7049`, `GO-2026-7051`, `GO-2026-7052`.
 
 ### Fixed
 
