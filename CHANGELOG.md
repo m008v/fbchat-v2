@@ -9,6 +9,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-15
+
 ### Added
 
 - Thêm đường hầm proxy thuần Python (`src/_messaging/_mqtt_proxy.py`) hỗ trợ
@@ -19,8 +21,23 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
   `asend_to_user`, `areply`, `aclose`, cùng `async with`), đồng thời giữ
   nguyên tương thích ngược cho toàn bộ hàm đồng bộ cũ.
 
+### Changed
+
+- Nâng toolchain Go bridge và Docker image lên Go `1.26.12` cùng
+  `golang.org/x/net v0.64.0` (và các module phụ thuộc `x/crypto`, `x/sys`,
+  `x/text` tương ứng) để xử lý `GO-2026-7049`, `GO-2026-7051`, `GO-2026-7052`.
+
 ### Fixed
 
+- Sửa lỗi `e2eeReceipt` báo đã đọc khi tin mới được giao hoặc nội dung vừa
+  được mở. Router phân biệt `delivery_receipt`, `read_receipt` và
+  `played_receipt`. Mỗi lượt chỉ xét 256 phần tử đầu của `messageIds` và
+  giữ tối đa 64 ID hợp lệ khác nhau trong `BotEvent.message_ids` theo thứ tự
+  xuất hiện. Router bỏ ID chứa ký tự điều khiển ASCII (kể cả `DEL`), cắt
+  khoảng trắng hai đầu rồi loại trùng.
+  `message_id` giữ ID đầu tiên sau khi lọc. Mặc định bỏ qua xác nhận từ
+  thiết bị của chính tài khoản. Tin thường vẫn dùng `watermark_ts` và có
+  `receipt_type="read"`.
 - Bịt lỗ hổng rò IP trực tiếp (proxy bypass) trên `listeningEvent`,
   `editMessage`, `changeTheme`, `E2EESendAPI` (standalone mode) và
   `listeningE2EEEvent`: tự động kế thừa proxy từ `AccountTransport`, từ chối

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ARG PYTHON_IMAGE=python:3.11-slim-bookworm
-ARG GO_IMAGE=golang:1.26.11-bookworm
+ARG GO_IMAGE=golang:1.26.12-bookworm
 
 FROM ${PYTHON_IMAGE} AS python-build
 WORKDIR /src

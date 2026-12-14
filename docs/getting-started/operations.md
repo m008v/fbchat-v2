@@ -93,6 +93,33 @@ async def guard(ctx: BotContext, call_next) -> None:
 
 Xem ví dụ hoàn chỉnh trong [examples/05_framework_bot.py](../../examples/05_framework_bot.py).
 
+### Xác nhận đã giao, đã đọc và đã mở nội dung
+
+Từ bản nguồn `2.4.1`, mỗi lượt xác nhận E2EE chỉ gọi mỗi handler khớp một lần.
+Router chỉ xét 256 phần tử đầu của `messageIds` và dừng sớm khi đã giữ được
+64 ID hợp lệ khác nhau. Mọi phần tử đều tính vào giới hạn 256, kể cả ID lỗi,
+rỗng hoặc trùng. Router bỏ ID chứa ký tự điều khiển ASCII (kể cả `DEL`),
+cắt khoảng trắng hai đầu rồi loại ID rỗng và ID trùng. `ctx.event.message_ids`
+giữ thứ tự xuất hiện đầu tiên. `ctx.event.message_id` là ID đầu tiên sau khi lọc.
+
+| `data.type` của E2EE | `ctx.event.receipt_type` | Đăng ký trên `MessengerBot` |
+|---|---|---|
+| `""` | `delivered` | `@bot.on_event("delivery_receipt")` |
+| `"read"` | `read` | `@bot.on_read_receipt()` |
+| `"played"` | `played` | `@bot.on_event("played_receipt")` |
+| `"sender"` | `sender` | `@bot.on_event("delivery_receipt")` |
+| `"read-self"` | `read-self` | `@bot.on_read_receipt()` |
+| `"played-self"` | `played-self` | `@bot.on_event("played_receipt")` |
+
+Ba dòng cuối là xác nhận từ thiết bị của chính tài khoản. Bot chỉ chuyển chúng
+khi bật `MessengerBot(..., include_self_events=True)` (tương ứng với
+`include_self=True` trong parser). Nếu chỉ quan tâm đến lượt đọc của người nhận,
+hãy giữ cấu hình mặc định. Router bỏ qua xác nhận E2EE thiếu loại, có loại chưa
+hỗ trợ hoặc không chứa ID hợp lệ.
+
+Tin thường vẫn gọi `@bot.on_read_receipt()` với `receipt_type="read"`.
+Dùng `watermark_ts` làm mốc đã đọc của hội thoại. `message_ids` là tuple rỗng.
+
 ## Health và metrics
 
 `create_health_app(manager)` trong `fbchat_v2.webhook` tạo hai route. Chạy

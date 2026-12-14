@@ -6,6 +6,7 @@ import asyncio
 import base64
 import importlib.util
 import logging
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -213,6 +214,204 @@ def test_parse_bridge_event_covers_all_supported_event_types_and_privacy() -> No
         and e2ee_receipt.e2ee is True
         and e2ee_receipt.message_id == "m9"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("receipt_type", "message_ids", "expected_kind", "expected_ids"),
+    [
+        ("", ["m1", "m2"], "delivery_receipt", ("m1", "m2")),
+        ("read", ["m1"], "read_receipt", ("m1",)),
+        ("read", ["m2", "m1"], "read_receipt", ("m2", "m1")),
+        ("played", ["m1", "m2"], "played_receipt", ("m1", "m2")),
+        (
+            "read",
+            ["bad\x7fid", " m1 ", "m1", "m1", " m2", "m1 ", "M1"],
+            "read_receipt",
+            ("m1", "m2", "M1"),
+        ),
+        (
+            "read",
+            [None, "", 17, "m1", "  ", "bad\n", "m2"],
+            "read_receipt",
+            ("m1", "m2"),
+        ),
+    ],
+)
+async def test_e2ee_receipt_dispatches_one_batch_to_the_matching_handler(
+    receipt_type, message_ids, expected_kind, expected_ids
+) -> None:
+    event = parse_bridge_event(
+        "support",
+        {
+            "type": "e2eeReceipt",
+            "timestamp": 1234,
+            "data": {
+                "type": receipt_type,
+                "chat": "peer@msgr",
+                "sender": "77@msgr",
+                "messageIds": message_ids,
+            },
+        },
+        actor="100",
+    )
+    assert event is not None and event.kind == expected_kind
+    bot = MessengerBot("support", storage=EnvSessionStorage("UNUSED"))
+    read, delivered, played = AsyncMock(), AsyncMock(), AsyncMock()
+    bot.on_read_receipt()(read)
+    bot.on_event("delivery_receipt")(delivered)
+    bot.on_event("played_receipt")(played)
+
+    assert await bot.router.dispatch(event, bot) == 1
+    handler = {"": delivered, "read": read, "played": played}[receipt_type]
+    handler.assert_awaited_once()
+    received = handler.await_args.args[0].event
+    assert received.receipt_type == (
+        "delivered" if receipt_type == "" else receipt_type
+    )
+    assert received.message_ids == expected_ids
+    assert received.message_id == expected_ids[0]
+    assert received.e2ee and received.target == "peer@msgr"
+    assert received.sender_jid == "77@msgr" and received.timestamp_ms == 1234
+    assert all(mid not in repr(received) for mid in expected_ids)
+    if receipt_type != "read":
+        read.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("count", "kept"), [(63, 63), (64, 64), (65, 64), (10000, 64)])
+def test_e2ee_receipt_limit_counts_only_distinct_valid_ids(count, kept) -> None:
+    ids = [f"m{i}" for i in range(count)]
+    raw = [None, "bad\x7f", " m0 ", *ids]
+    event = parse_bridge_event(
+        "support",
+        {
+            "type": "e2eeReceipt",
+            "data": {"type": "", "chat": "peer@msgr", "messageIds": raw},
+        },
+    )
+    assert event is not None
+    assert event.message_ids == tuple(ids[:kept])
+    assert event.message_id == "m0"
+
+
+@pytest.mark.parametrize("value", ["m1", "", None])
+def test_e2ee_receipt_bounds_work_even_without_64_distinct_ids(value) -> None:
+    class CountedIds(list[object]):
+        visited = 0
+
+        def __iter__(self) -> Iterator[object]:
+            for item in super().__iter__():
+                self.visited += 1
+                yield item
+
+    raw = CountedIds([value] * 100_000)
+    event = parse_bridge_event(
+        "support",
+        {
+            "type": "e2eeReceipt",
+            "data": {"type": "read", "chat": "peer@msgr", "messageIds": raw},
+        },
+    )
+    assert raw.visited == 256
+    if value == "m1":
+        assert event is not None and event.message_ids == ("m1",)
+    else:
+        assert event is None
+
+
+def test_e2ee_receipt_includes_last_id_in_scan_window_only() -> None:
+    raw = [""] * 255 + [" last ", "outside"]
+    event = parse_bridge_event(
+        "support",
+        {
+            "type": "e2eeReceipt",
+            "data": {"type": "played", "chat": "peer@msgr", "messageIds": raw},
+        },
+    )
+    assert event is not None
+    assert event.message_ids == ("last",) and event.message_id == "last"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("receipt_type", "expected_kind"),
+    [
+        ("read-self", "read_receipt"),
+        ("played-self", "played_receipt"),
+        ("sender", "delivery_receipt"),
+    ],
+)
+async def test_self_receipt_requires_opt_in_even_when_sender_differs_from_actor(
+    receipt_type, expected_kind
+) -> None:
+    raw = {
+        "type": "e2eeReceipt",
+        "data": {
+            "type": receipt_type,
+            "chat": "peer@msgr",
+            "sender": "77@msgr",
+            "messageIds": ["m1", "m2"],
+        },
+    }
+    assert parse_bridge_event("support", raw, actor="100", include_self=False) is None
+    event = parse_bridge_event("support", raw, actor="100", include_self=True)
+    assert event is not None
+    bot = MessengerBot("support", storage=EnvSessionStorage("UNUSED"))
+    handler = AsyncMock()
+    bot.on_event(expected_kind)(handler)
+    assert await bot.router.dispatch(event, bot) == 1
+    handler.assert_awaited_once()
+    received = handler.await_args.args[0].event
+    assert received.receipt_type == receipt_type
+    assert received.message_ids == ("m1", "m2") and received.message_id == "m1"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"messageIds": ["m1"]},
+        {"type": None, "messageIds": ["m1"]},
+        {"type": [], "messageIds": ["m1"]},
+        {"type": "unknown", "messageIds": ["m1"]},
+        {"type": "retry", "messageIds": ["m1"]},
+        {"type": "read"},
+        {"type": "read", "messageIds": []},
+        {"type": "read", "messageIds": "m1"},
+        {"type": "", "messageIds": [False, None, " ", "bad\x00"]},
+        {"type": "played", "messageIds": ["\x7fm1", "m2\x7f"]},
+        {"type": "read", "messageIds": ["m1"], "sender": "100:2@msgr"},
+    ],
+)
+def test_e2ee_receipt_rejects_unsupported_or_unusable_events(fields) -> None:
+    data = {"chat": "peer@msgr", "sender": "77@msgr", **fields}
+    assert (
+        parse_bridge_event(
+            "support", {"type": "e2eeReceipt", "data": data}, actor="100"
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_regular_read_receipt_dispatches_thread_watermark_without_ids() -> None:
+    event = parse_bridge_event(
+        "support",
+        {
+            "type": "readReceipt",
+            "data": {"threadId": 42, "readerId": 77, "readWatermarkTimestampMs": 9999},
+        },
+    )
+    assert event is not None
+    bot = MessengerBot("support", storage=EnvSessionStorage("UNUSED"))
+    read = AsyncMock()
+    bot.on_read_receipt()(read)
+    assert await bot.router.dispatch(event, bot) == 1
+    read.assert_awaited_once()
+    received = read.await_args.args[0].event
+    assert not received.e2ee and received.target == 42
+    assert received.receipt_type == "read"
+    assert received.sender_id == "77" and received.watermark_ts == 9999
+    assert received.message_id == "" and received.message_ids == ()
 
 
 def test_parse_bridge_event_rejects_self_and_malformed_payloads() -> None:

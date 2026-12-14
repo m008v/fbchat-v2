@@ -155,6 +155,13 @@ Async API summary:
 
 Blocking helpers have an explicit `_blocking` suffix. There are no redundant `func_async` or `func_sync` aliases.
 
+### Message receipts in `MessengerBot` (2.4.1)
+
+- `@bot.on_read_receipt()` handles read receipts. Regular chats use `watermark_ts` and `receipt_type="read"`.
+- For E2EE, `@bot.on_event("delivery_receipt")` handles delivery and `@bot.on_event("played_receipt")` handles media playback.
+- The router examines at most the first 256 entries in `messageIds` and stops once `event.message_ids` contains 64 distinct valid IDs in bridge order. It rejects IDs containing ASCII control characters (including `DEL`), trims surrounding whitespace and removes duplicates. `event.message_id` holds the first valid ID.
+- The bot ignores `sender`, `read-self` and `played-self` by default. Set `include_self_events=True` to receive them and check `event.receipt_type` to distinguish activity on your own devices.
+
 ---
 
 ## 📝 `dataFB` contract

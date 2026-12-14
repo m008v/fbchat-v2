@@ -155,6 +155,13 @@ Các API async chính:
 
 Các helper blocking có hậu tố `_blocking`. Không có alias `func_async` hoặc `func_sync`.
 
+### Xác nhận tin nhắn trong `MessengerBot` (2.4.1)
+
+- `@bot.on_read_receipt()` nhận xác nhận đã đọc. Tin thường dùng `watermark_ts` và `receipt_type="read"`.
+- Với E2EE, `@bot.on_event("delivery_receipt")` và `@bot.on_event("played_receipt")` nhận riêng xác nhận đã giao và đã mở nội dung.
+- Router chỉ xét 256 phần tử đầu của `messageIds` và dừng khi `event.message_ids` có đủ 64 ID hợp lệ khác nhau theo thứ tự xuất hiện. Router bỏ ID chứa ký tự điều khiển ASCII (kể cả `DEL`), cắt khoảng trắng hai đầu và loại ID trùng. `event.message_id` giữ ID đầu tiên sau khi lọc.
+- Bot bỏ qua `sender`, `read-self` và `played-self` theo mặc định. Bật `include_self_events=True` để nhận các sự kiện này và dùng `event.receipt_type` để phân biệt thiết bị của chính tài khoản.
+
 ---
 
 ## 📝 Hợp đồng `dataFB`
