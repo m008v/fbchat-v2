@@ -1,5 +1,18 @@
 # Agent Memories
 
+## 2026-12-15 — Xác nhận phát hành PyPI và GitHub Release v2.4.1 thành công
+
+- Công khai GitHub Release `v2.4.1` (`482067703`) làm bản `Latest` và upload
+  nguyên hai artifact đã xác minh từ Draft lên PyPI (`https://pypi.org/project/fbchat-v2/2.4.1/`):
+  - `fbchat_v2-2.4.1-py3-none-any.whl` (`252957` byte, `sha256:2f521b035ab977a03424757fdcd3aaaaa03dd25ef282e0666c44c0f0162148c9`)
+  - `fbchat_v2-2.4.1.tar.gz` (`216238` byte, `sha256:6b8e7bb647bef2b13aafb839db36e2e50129a340a9a6b29b49de82f7671ac393`)
+- Kiểm tra PyPI Simple/Project JSON: `2.4.1` không yanked, tải lại cả wheel lẫn
+  sdist khớp từng byte SHA-256 với artifact GitHub Release.
+- Cài mới trực tiếp từ `pypi.org/simple/` (`fbchat-v2[encrypted-storage,redis-storage,webhook]==2.4.1`)
+  trong venv sạch: `fbchat 2.4.1`, `fbchat bridge install` tải và kiểm tra
+  SHA-256 Go bridge `2.4.1`, `smoke_bridge_rpc.py` (`Native bridge JSON-RPC smoke test: OK`),
+  `verify_distribution.py` (`Distribution smoke test: OK`) và `LIVE_PYPI_IMPORT_OK 2.4.1` đều đạt.
+
 ## 2026-12-15 — Đồng bộ package 2.4.1 đã bind checksum từ GitHub Draft Release
 
 - Đồng bộ 71 file package trong `src/fbchat_v2`, `README.md`, `README_EN.md`,
