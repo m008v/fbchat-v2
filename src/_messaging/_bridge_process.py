@@ -19,7 +19,10 @@ from _core._console import safe_print as _safe_print
 from _core._http import current_account_transport
 from _core._metrics import BotMetrics
 from _core._transport import AccountTransport
-from _messaging._bridge_binary import bridge_launch_verifier, expected_bridge_version
+from _messaging._bridge_binary import (
+    bridge_launch_verifier,
+    expected_bridge_version,
+)
 from _messaging._bridge_errors import (
     BridgeError,
     BridgeStartupError,
