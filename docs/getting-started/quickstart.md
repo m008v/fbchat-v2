@@ -15,7 +15,7 @@ Trong trang này:
 - [Chạy bot dài hạn](#chạy-bot-dài-hạn)
 
 Dùng Python 3.10 trở lên. Các lệnh cài từ PyPI dùng `fbchat-v2` 2.4.1.
-Các lệnh Docker Compose chạy từ checkout của cùng phiên bản.
+Để thử bản nguồn `2.4.2`, làm theo mục [Làm việc với source](#làm-việc-với-source) và build Go bridge từ cùng checkout.
 Đây là API Facebook không chính thức; endpoint, token HTML, GraphQL `doc_id`,
 payload MQTT và protocol E2EE có thể đổi mà không báo trước.
 
@@ -47,9 +47,12 @@ riêng và lưu với quyền chỉ người dùng trong thư mục cấu hình 
 dùng `FB_SESSION_FILE` để chọn file phiên. Khi đổi đường dẫn, cấp lại giá trị
 khóa qua `FB_SESSION_KEY` hoặc đăng nhập lại ở đường dẫn mới.
 
-`fbchat doctor` kiểm tra Python, SHA-256 của bridge, HTTPS tới Facebook và
-hiệu lực của phiên đang lưu. Với binary tự build, cấp SHA-256 tin cậy qua
-`FBCHAT_E2EE_SHA256` để Doctor xác minh.
+Ngoài Python, SHA-256 của bridge và HTTPS, `fbchat doctor` kiểm tra riêng
+phiên HTTP và cookie cần cho bot mẫu. Phiên có `c_user` và `xs` có thể dùng
+HTTP nhưng bot mẫu cần thêm `datr` và `fr` khác rỗng. Thiếu cookie cần thiết
+thì `doctor` trả mã thoát 1 và `fbchat login` giữ nguyên phiên đã lưu.
+Các kiểm tra này chưa thực hiện bắt tay E2EE. Với binary tự build, cấp
+SHA-256 tin cậy qua `FBCHAT_E2EE_SHA256` để Doctor xác minh.
 Đặt `FB_CHAT_JID` bằng JID hội thoại của bạn để bot trả lời `/ping`.
 
 ## Chạy bot E2EE qua Docker Compose
@@ -289,7 +292,15 @@ storage = FileSessionStorage("src/config.json", key="cookies")
 data_fb = await dataGetHome(storage=storage)
 ```
 
-`FileSessionStorage.save()` ghi vào file tạm, flush, `fsync` rồi thay file bằng `os.replace()`. Cách này giảm nguy cơ file JSON bị ghi dở khi tiến trình dừng đột ngột. Cookie không được mã hóa; ứng dụng vẫn cần bảo vệ quyền truy cập file và quản lý thông tin nhạy cảm.
+Từ bản nguồn `2.4.2`, `FileSessionStorage` đọc được JSON UTF-8 có hoặc không có BOM.
+`load()` trả `None` nếu không lấy được cookie. Khi file đã tồn tại nhưng không
+đọc được hoặc nội dung không phải một đối tượng JSON, `save()` và `clear()`
+báo `SessionStorageError` và giữ nguyên file. Lỗi I/O khi ghi hoặc thay file cũng
+được báo qua `SessionStorageError`. Nếu không dọn được file tạm, kiểm tra quyền
+truy cập và bảo vệ cả file tạm vì nó có thể chứa cookie.
+
+`save()` giữ các khóa khác, ghi file tạm, flush, `fsync` rồi thay file bằng
+`os.replace()`. Cookie lưu ở dạng văn bản thuần nên ứng dụng cần bảo vệ quyền truy cập file.
 
 ### Biến môi trường
 
@@ -352,7 +363,10 @@ Khi response báo rõ `fb_dtsg` hoặc CSRF token hết hạn, transport tải l
 bằng cookie hiện tại và cập nhật `data_fb`. Các request cùng lúc dùng chung lần
 làm mới. Truy vấn đọc danh sách thread có thể chạy lại một lần. Với lệnh gửi
 và thao tác ghi, caller nhận `session_token_expired`. Cờ `session_refreshed=True`
-báo token mới đã sẵn sàng cho lệnh kế tiếp.
+báo token mới chưa bị từ chối. Nếu lần đọc lại cũng bị báo hết hạn,
+`session_refreshed=False` và `retry_after` cho biết số giây còn phải chờ.
+Trong khoảng này, lệnh ghi đang chờ cũng bị chặn trước khi gửi.
+Không tự gửi lại lệnh ghi chỉ dựa trên trạng thái làm mới token.
 
 `SendRateLimit` mặc định cho mỗi hội thoại 1 lượt gửi/giây với burst 3. Cả tài
 khoản có 5 lượt/giây với burst 10. Khi hết lượt, đọc `TransportError.retry_after`

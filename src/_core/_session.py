@@ -49,6 +49,22 @@ def _has_value(value: Any) -> bool:
     return value is not None and str(value).strip() != ""
 
 
+def _session_cookie(raw: str | None) -> str:
+    # Chỉ bỏ khoảng trắng HTTP ở hai đầu. Không xóa CR/LF trước khi kiểm tra.
+    cookie = (raw or "").strip(" \t")
+    if not cookie:
+        print("[session] Không có cookie để khởi tạo session.")
+    return cookie
+
+
+def _report_home_error(error: httpx.HTTPError) -> None:
+    # HTTPX có thể chứa cả header Cookie hoặc URL trong nội dung ngoại lệ.
+    if isinstance(error, httpx.HTTPStatusError):
+        print(f"[session] Lỗi HTTP {error.response.status_code} khi lấy homepage.")
+    else:
+        print(f"[session] Không thể lấy homepage Facebook ({type(error).__name__}).")
+
+
 def _build_home_request(setCookies: str) -> dict[str, Any]:
     return {
         "headers": {
@@ -79,7 +95,6 @@ def _build_home_request(setCookies: str) -> dict[str, Any]:
         },
         "timeout": 30,
         "url": "https://www.facebook.com/",
-        "cookies": parse_cookie_string(setCookies),
         "verify": True,
     }
 
@@ -137,19 +152,15 @@ def _resolve_cookies(
 def _dataGetHome_blocking(
     setCookies: str | None = None, storage: SessionStorage | None = None
 ) -> dict[str, Any] | None:
-    setCookies = _resolve_cookies(setCookies, storage)
+    setCookies = _session_cookie(_resolve_cookies(setCookies, storage))
     if not setCookies:
-        print("[session] Không có cookie để khởi tạo session.")
         return None
 
     try:
         response = send_get_request(_build_home_request(setCookies))
         response.raise_for_status()
-    except httpx.RequestError as err:
-        print(f"[session] Không thể lấy homepage Facebook: {err}")
-        return None
-    except httpx.HTTPStatusError as err:
-        print(f"[session] Lỗi HTTP khi lấy homepage: {err}")
+    except (httpx.RequestError, httpx.HTTPStatusError) as err:
+        _report_home_error(err)
         return None
 
     return _parse_home_response(response.text, setCookies)
@@ -166,8 +177,10 @@ async def dataGetHome(
             setCookies = await storage.load()
         elif storage is not None:
             setCookies = await asyncio.to_thread(storage.load)
+    # Kho mã hóa so sánh nguyên chuỗi cũ trước khi cập nhật phiên.
+    expected_cookie = setCookies if from_storage else None
+    setCookies = _session_cookie(setCookies)
     if not setCookies:
-        print("[session] Không có cookie để khởi tạo session.")
         return None
 
     secure_storage = (
@@ -175,7 +188,6 @@ async def dataGetHome(
         if isinstance(storage, (EncryptedFileSessionStorage, RedisSessionStorage))
         else None
     )
-    expected_cookie = setCookies if from_storage else None
     transport = current_account_transport()
     if transport is not None:
         return await transport._bootstrap(setCookies, secure_storage, expected_cookie)
@@ -183,11 +195,8 @@ async def dataGetHome(
     try:
         response = await send_get_request_async(_build_home_request(setCookies))
         response.raise_for_status()
-    except httpx.RequestError as err:
-        print(f"[session] Không thể lấy homepage Facebook: {err}")
-        return None
-    except httpx.HTTPStatusError as err:
-        print(f"[session] Lỗi HTTP khi lấy homepage: {err}")
+    except (httpx.RequestError, httpx.HTTPStatusError) as err:
+        _report_home_error(err)
         return None
 
     session = _parse_home_response(response.text, setCookies)

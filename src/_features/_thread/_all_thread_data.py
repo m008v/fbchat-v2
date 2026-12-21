@@ -21,8 +21,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
+from collections.abc import Iterator
+from ipaddress import ip_address
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -33,36 +37,100 @@ from _core._utils import (
     send_request_async,
 )
 
-GRAPHQLBATCH_TIMEOUT = 60.0
 GRAPHQLBATCH_RETRIES = 2
 _URL = "https://www.facebook.com/api/graphqlbatch/"
 
 
 def _parse_graphqlbatch_response(text: str) -> dict[str, Any]:
     """Đọc chuỗi nhiều JSON object mà GraphQL batch trả về."""
-    payload = (text or "").strip()
+    if not isinstance(text, str):
+        raise ValueError("Phản hồi GraphQL batch không hợp lệ.")
+    payload = text.strip()
     if payload.startswith("for (;;);"):
         payload = payload[len("for (;;);") :].lstrip()
 
     decoder = json.JSONDecoder()
     index = 0
+    batch = None
     while index < len(payload):
         while index < len(payload) and payload[index].isspace():
             index += 1
         if index >= len(payload):
             break
         item, index = decoder.raw_decode(payload, index)
-        if isinstance(item, dict) and "o0" in item:
-            return item
-    raise ValueError("Không tìm thấy object o0 trong phản hồi GraphQL batch.")
+        if not isinstance(item, dict):
+            continue
+        # Chỉ gửi một truy vấn. Lỗi ở bất kỳ phần nào, kể cả dòng tổng kết,
+        # khiến cả batch không dùng được cho đồng bộ MQTT.
+        if (
+            item.get("error")
+            or item.get("errors")
+            or item.get("error_results") not in (None, 0, "0")
+            or item.get("successful_results") in (0, "0")
+        ):
+            raise ValueError("Facebook báo lỗi trong GraphQL batch.")
+        if "o0" in item:
+            result = item["o0"]
+            if (
+                not isinstance(result, dict)
+                or result.get("error")
+                or result.get("errors")
+            ):
+                raise ValueError("Truy vấn o0 trong GraphQL batch thất bại.")
+            batch = item
+    if batch is None:
+        raise ValueError("Không tìm thấy object o0 trong phản hồi GraphQL batch.")
+    return batch
 
 
-def _normalize_seq_id(value: Any) -> int | None:
+def _message_threads(batch: dict[str, Any]) -> dict[str, Any]:
+    data = batch["o0"].get("data")
+    viewer = data.get("viewer") if isinstance(data, dict) else None
+    threads = viewer.get("message_threads") if isinstance(viewer, dict) else None
+    if not isinstance(threads, dict):
+        raise ValueError("GraphQL batch thiếu dữ liệu message_threads.")
+    return threads
+
+
+def _read_sequence(message_threads: dict[str, Any]) -> int:
     try:
-        seq_id = int(str(value).strip())
+        seq_id = int(str(message_threads.get("sync_sequence_id")).strip())
     except (TypeError, ValueError):
-        return None
-    return seq_id if seq_id >= 0 else None
+        seq_id = -1
+    if seq_id < 0:
+        raise ValueError("sync_sequence_id không hợp lệ.")
+    return seq_id
+
+
+def _iter_threads(nodes: object) -> Iterator[tuple[str, dict[str, Any]]]:
+    if not isinstance(nodes, list):
+        return
+    for thread in nodes:
+        if not isinstance(thread, dict):
+            continue
+        key = thread.get("thread_key")
+        thread_id = key.get("thread_fbid") if isinstance(key, dict) else None
+        if isinstance(thread_id, bool) or not isinstance(thread_id, (str, int)):
+            continue
+        if str(thread_id).strip():
+            yield str(thread_id), thread
+
+
+def _string_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _thread_list(nodes: object) -> dict[str, Any]:
+    thread_ids: list[str] = []
+    thread_names: list[str | None] = []
+    for thread_id, thread in _iter_threads(nodes):
+        thread_ids.append(thread_id)
+        thread_names.append(_string_or_none(thread.get("name")))
+    return {
+        "threadIDList": thread_ids,
+        "threadNameList": thread_names,
+        "countThread": len(thread_ids),
+    }
 
 
 def _build_form(dataFB: dict[str, Any]) -> dict[str, Any]:
@@ -88,7 +156,6 @@ def _build_form(dataFB: dict[str, Any]) -> dict[str, Any]:
 def _request_args(dataFB: dict[str, Any]) -> dict[str, Any]:
     args = mainRequests(_URL, _build_form(dataFB), dataFB["cookieFacebook"])
     args["_read_only"] = True  # GraphQL batch này chỉ đọc danh sách thread.
-    args["timeout"] = GRAPHQLBATCH_TIMEOUT
     return args
 
 
@@ -129,30 +196,13 @@ async def _post_graphqlbatch_async(
 
 def _build_result(response: httpx.Response, elapsed: float) -> dict[str, Any]:
     parsed_batch = _parse_graphqlbatch_response(response.text)
-    message_threads = parsed_batch["o0"]["data"]["viewer"]["message_threads"]
-    last_seq_id = _normalize_seq_id(message_threads.get("sync_sequence_id"))
-    if last_seq_id is None:
-        raise ValueError(
-            f"sync_sequence_id không hợp lệ: {message_threads.get('sync_sequence_id')}"
-        )
-
-    thread_ids: list[str] = []
-    thread_names: list[str | None] = []
-    for thread in message_threads.get("nodes", []):
-        thread_id = thread.get("thread_key", {}).get("thread_fbid")
-        if thread_id is not None:
-            thread_ids.append(str(thread_id))
-            thread_names.append(thread.get("name"))
-
+    message_threads = _message_threads(parsed_batch)
+    last_seq_id = _read_sequence(message_threads)
     return {
         "dataGet": json.dumps(parsed_batch, ensure_ascii=False),
         "ProcessingTime": elapsed,
         "last_seq_id": last_seq_id,
-        "dataAllThread": {
-            "threadIDList": thread_ids,
-            "threadNameList": thread_names,
-            "countThread": len(thread_ids),
-        },
+        "dataAllThread": _thread_list(message_threads.get("nodes")),
     }
 
 
@@ -173,11 +223,62 @@ async def func(
     return _build_result(response, time.perf_counter() - started)
 
 
+def _as_dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _avatar_url(value: object) -> str | None:
+    """Kiểm tra cú pháp, giữ nguyên URL và chữ ký của CDN khi xuất."""
+    if not isinstance(value, str) or not value.isprintable():
+        return None
+    # urlsplit có thể bỏ khoảng trắng hoặc ký tự điều khiển trước khi tách.
+    if re.search(r'[ "<>\\^`{|}]|%(?![0-9a-fA-F]{2})', value):
+        return None
+    try:
+        url = urlsplit(value)
+        host = url.hostname
+        if (
+            url.scheme not in {"http", "https"}
+            or not host
+            or url.username is not None
+            or url.netloc.endswith(":")
+            or url.port == 0
+            or "%" in host
+            or "#" in url.fragment
+            or any(ch in url.path or ch in url.fragment for ch in "[]")
+        ):
+            return None
+        if ":" in host or re.fullmatch(r"[0-9.]+", host):
+            ip_address(host)
+        else:
+            domain = host.encode("idna").decode("ascii").removesuffix(".")
+            if len(domain) > 253 or not all(
+                re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                for label in domain.split(".")
+            ):
+                return None
+    except ValueError:
+        return None
+    return value
+
+
+def _record_id(record: object) -> str | None:
+    value = _as_dict(record).get("id")
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    identifier = str(value)
+    return identifier if identifier.strip() else None
+
+
 def _features_blocking(dataGet: str, threadID: str | int, commandUse: str) -> Any:
     try:
-        root = json.loads(dataGet)["o0"]
-        get_data = root["data"]["viewer"]["message_threads"]["nodes"]
-    except (KeyError, TypeError, json.JSONDecodeError):
+        batch = _parse_graphqlbatch_response(dataGet)
+        nodes = _message_threads(batch)["nodes"]
+    except (KeyError, TypeError, ValueError):
         try:
             return json.loads(dataGet)["o0"]["errors"][0]["summary"]
         except (KeyError, TypeError, IndexError, json.JSONDecodeError):
@@ -186,51 +287,57 @@ def _features_blocking(dataGet: str, threadID: str | int, commandUse: str) -> An
     data_thread = next(
         (
             thread
-            for thread in get_data
-            if str(thread.get("thread_key", {}).get("thread_fbid")) == str(threadID)
+            for thread_id, thread in _iter_threads(nodes)
+            if thread_id == str(threadID)
         ),
         None,
     )
     if data_thread is None:
         return "Không tìm thấy cuộc trò chuyện trong danh sách đã tải."
 
+    admins = _as_list(data_thread.get("thread_admins"))
     if commandUse == "getAdmin":
         return {
             "adminThreadList": [
-                str(admin["id"]) for admin in data_thread.get("thread_admins", [])
+                admin_id for admin in admins if (admin_id := _record_id(admin))
             ]
         }
+
+    participants = _as_dict(data_thread.get("all_participants"))
+    edges = _as_list(participants.get("edges"))
     if commandUse == "threadInfomation":
-        customization = data_thread.get("customization_info") or {}
-        joinable = data_thread.get("joinable_mode") or {}
+        customization = _as_dict(data_thread.get("customization_info"))
+        joinable = _as_dict(data_thread.get("joinable_mode"))
         return {
-            "nameThread": data_thread.get("name"),
+            "nameThread": _string_or_none(data_thread.get("name")),
             "IDThread": threadID,
             "emojiThread": customization.get("emoji"),
             "messageCount": data_thread.get("messages_count", 0),
-            "adminThreadCount": len(data_thread.get("thread_admins", [])),
-            "memberCount": len(
-                data_thread.get("all_participants", {}).get("edges", [])
-            ),
+            "adminThreadCount": len(admins),
+            "memberCount": len(edges),
             "approvalMode": "Bật" if data_thread.get("approval_mode") else "Tắt",
             "joinableMode": "Bật" if str(joinable.get("mode")) != "0" else "Tắt",
             "urlJoinableThread": joinable.get("link"),
         }
     if commandUse == "exportMemberListToJson":
         members: list[str] = []
-        for edge in data_thread.get("all_participants", {}).get("edges", []):
-            actor = edge.get("node", {}).get("messaging_actor", {})
-            actor_id = str(actor.get("id", ""))
-            if not actor_id:
+        for edge in edges:
+            if not isinstance(edge, dict):
                 continue
+            node = _as_dict(edge.get("node"))
+            actor = _as_dict(node.get("messaging_actor"))
+            actor_id = _record_id(actor)
+            if actor_id is None:
+                continue
+            image = _as_dict(actor.get("big_image_src"))
             members.append(
                 json.dumps(
                     {
                         actor_id: {
-                            "nameFB": actor.get("name"),
+                            "nameFB": _string_or_none(actor.get("name")),
                             "idFacebook": actor_id,
                             "profileUrl": actor.get("url"),
-                            "avatarUrl": (actor.get("big_image_src") or {}).get("uri"),
+                            "avatarUrl": _avatar_url(image.get("uri")),
                             "gender": actor.get("gender"),
                             "usernameFB": actor.get("username"),
                         }

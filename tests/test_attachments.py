@@ -1,5 +1,10 @@
-import pytest
 from unittest.mock import patch
+
+import h11
+import httpx
+import pytest
+
+from _core._facebookLogin import _build_cookie_export, jsonResults
 from _messaging._attachments import (
     _build_request,
     _parse_response,
@@ -31,6 +36,56 @@ def test_build_request(mock_dataFB, tmp_path):
     assert req["files"]["upload_0"][0] == "test.jpg"
     assert req["files"]["upload_0"][2] == "image/jpeg"
     req["files"]["upload_0"][1].close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocking", [False, True])
+async def test_direct_login_cookie_reaches_upload_as_valid_http11_header(
+    mock_dataFB, tmp_path, blocking
+):
+    file = tmp_path / "sample.jpg"
+    file.write_bytes(b"image")
+    cookies = _build_cookie_export(
+        [{"name": "c_user", "value": "101"}, {"name": "xs", "value": "a=b"}]
+    )
+    exported = jsonResults({}, 1, cookies)["success"]["setCookies"]
+    raw = "\t " + exported
+    mock_dataFB["cookieFacebook"] = raw
+
+    def upload(request):
+        h11.Request(
+            method=request.method,
+            target=request.url.raw_path,
+            headers=request.headers.raw,
+        )
+        assert request.headers["cookie"] == "c_user=101; xs=a=b;"
+        return httpx.Response(
+            200, json={"payload": {"metadata": [{"attachmentID": 1}]}}
+        )
+
+    transport = httpx.MockTransport(upload)
+    if blocking:
+        with httpx.Client(transport=transport) as client:
+            result = _upload_blocking(str(file), mock_dataFB, client=client)
+    else:
+        async with httpx.AsyncClient(transport=transport) as client:
+            result = await func(str(file), mock_dataFB, client=client)
+
+    assert result["attachmentID"] == 1
+    assert mock_dataFB["cookieFacebook"] == raw
+
+
+@pytest.mark.parametrize(
+    "raw", ["\rmarker", "marker\n ", "marker\r\nX: 1", "mark\x00er"]
+)
+def test_invalid_upload_cookie_fails_before_opening_file(tmp_path, mock_dataFB, raw):
+    file = tmp_path / "sample.jpg"
+    file.write_bytes(b"image")
+    mock_dataFB["cookieFacebook"] = raw
+    with patch("pathlib.Path.open") as opened, pytest.raises(ValueError) as error:
+        _build_request(str(file), mock_dataFB)
+    opened.assert_not_called()
+    assert "mark" not in str(error.value)
 
 
 def test_parse_response_success():

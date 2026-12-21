@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from _core._utils import formAll, post_form_json_async
+from _features._facebook._mutation import mutation_node
 
 _URL = "https://www.facebook.com/api/graphql/"
 _DOC_ID = 6534257523262244
@@ -112,13 +113,10 @@ def _build_form(
 
 
 def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:
-    try:
-        url = payload["data"]["story_create"]["story"]["url"]
-    except (KeyError, TypeError):
-        errors = payload.get("errors") or []
-        message = (
-            errors[0].get("message") if errors and isinstance(errors[0], dict) else None
-        )
+    node, message = mutation_node(payload, "story_create")
+    story = node.get("story")
+    url = story.get("url") if isinstance(story, dict) else None
+    if not isinstance(url, str) or not url.strip():
         return {
             "error": 1,
             "messages": message or "Facebook không trả về bài viết đã tạo.",

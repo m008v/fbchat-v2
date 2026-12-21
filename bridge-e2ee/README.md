@@ -62,7 +62,7 @@ Build sẽ lỗi nếu thiếu thư mục `meta`.
 
 | Thành phần | Yêu cầu |
 |---|---|
-| Go | 1.26.10 theo directive trong `go.mod` |
+| Go | 1.26.12 theo directive trong `go.mod` |
 | Git | Có hỗ trợ submodule |
 | Hệ điều hành | Windows, Linux hoặc macOS |
 | Cookie | `c_user`, `xs`, `datr`, `fr` |
@@ -169,12 +169,19 @@ Khi tự tải binary, wrapper kiểm tra:
 - File tạm có tên duy nhất để nhiều process tải đồng thời không đè nhau.
 - Chỉ tải đúng release trùng với phiên bản package Python.
 - Bắt buộc có checksum SHA-256 được đóng gói độc lập trong wheel. Nếu thiếu checksum, wrapper dừng: không chạy binary trong cache được quản lý và không tải binary mới.
-- Xác minh lại checksum của binary cache trước mỗi lần thực thi; cache bị sửa sẽ
-  bị loại bỏ và tải lại.
+- Xác minh lại SHA-256 trước mỗi lần chạy bridge, kể cả lần thay tiến trình.
+  Nếu sai SHA-256, chỉ thay cache sau khi tải và kiểm tra xong file mới.
+  Nếu thiếu SHA-256 tin cậy hoặc đọc file lỗi, wrapper dừng và giữ nguyên cache.
 - Workflow release tạo build-provenance attestation cho từng binary và manifest `SHA256SUMS`.
 
 Source checkout không có checksum sinh sẵn nên sẽ không tự tải bridge. Hãy tự build,
 đặt `FBCHAT_E2EE_BIN`, hoặc cung cấp SHA-256 tin cậy qua `FBCHAT_E2EE_SHA256`.
+
+Khi dùng `binary_path` hoặc `FBCHAT_E2EE_BIN` cho bản tự build, runtime
+cho phép chạy file chỉ định nếu chưa đặt SHA-256. Nếu đã đặt
+`FBCHAT_E2EE_SHA256`, runtime kiểm tra giá trị này trước khi chạy.
+Đổi SHA-256 thì khởi động lại bot. Lệnh `fbchat doctor` cần SHA-256 tin cậy
+để xác nhận binary.
 
 ---
 

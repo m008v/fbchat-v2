@@ -173,7 +173,8 @@ storage.clear()
 Behavior:
 
 - Preserves unrelated JSON keys when updating a cookie.
-- Returns `None` for a missing file, invalid JSON, or a non-string value.
+- `load()` returns `None` if it cannot read a cookie, including from a missing or invalid file.
+- Reads UTF-8 JSON with or without a BOM. If an existing file is unreadable or does not contain a valid JSON object, `save()` and `clear()` raise `SessionStorageError` and leave the file intact. Write, replace and temporary file cleanup failures also raise `SessionStorageError`.
 - Rejects an empty cookie with `ValueError`.
 - Writes to a temporary file in the same directory, then atomically replaces the destination.
 - Applies mode `0600` to the temporary file on Unix systems.
@@ -192,6 +193,15 @@ data_fb = await dataGetHome(storage=storage)
 ---
 
 ## 🌍 `_http.py`
+
+Requests inherit the caller's HTTPX timeouts unless an endpoint sets an
+explicit request timeout. An explicit `None` disables that timeout.
+Library-owned requests default to 60 seconds per phase.
+
+A read-only thread batch can be replayed once after a token refresh.
+If the replacement token is rejected, `session_refreshed` is false and
+`retry_after` gives the remaining cooldown. Writes are never replayed by
+the refresh logic.
 
 Shared transports:
 
@@ -279,6 +289,15 @@ These IDs are protocol values. Do not use them as security tokens or database ke
 ---
 
 ## 🔑 `_facebookLogin.py`
+
+A successful login requires a 2xx response without an API error and valid
+session cookies including a numeric `c_user` and nonempty `xs`. The same
+checks apply after 2FA. Errors keep numeric codes and local descriptions.
+Raw server text and trace IDs are omitted (`fbtrace_id=None`).
+
+The CLI checks the HTTP session and also requires nonempty `datr` and `fr`
+before saving a session for the starter bot. `fbchat doctor` reports the
+HTTP check and the bot's cookie requirements separately.
 
 ### API
 

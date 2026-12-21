@@ -138,9 +138,11 @@ type Message struct {
 	ReplyTo     *ReplyTo      `json:"replyTo,omitempty"`
 	Mentions    []*Mention    `json:"mentions,omitempty"`
 	IsAdminMsg  bool          `json:"isAdminMsg,omitempty"`
+	// A subsequent insert can replace this provisional payload with the same ID.
+	IsStandaloneUpsert bool `json:"isStandaloneUpsert,omitempty"`
 }
 
-// MessageEditEvent represents a message edit
+// MessageEditEvent represents a regular LightSpeed message edit.
 type MessageEditEvent struct {
 	MessageID   string `json:"messageId"`
 	ThreadID    int64  `json:"threadId"`
@@ -325,7 +327,9 @@ func (c *Client) handleTable(tbl *table.LSTable) {
 			continue
 		}
 		handledMsgIds[msg.MessageId] = true
-		c.emitEvent(EventTypeMessage, c.convertWrappedMessage(msg))
+		message := c.convertWrappedMessage(msg)
+		message.IsStandaloneUpsert = true
+		c.emitEvent(EventTypeMessage, message)
 	}
 
 	// Handle message edits
@@ -967,12 +971,16 @@ func (c *Client) handleE2EEEvent(evt interface{}) {
 		if isE2EEEditMessage(e) {
 			editInfo := extractE2EEEditInfo(e)
 			if editInfo != nil {
-				c.emitEvent(EventTypeMessageEdit, &MessageEditEvent{
-					MessageID:   editInfo.MessageID,
-					ThreadID:    0,
-					NewText:     editInfo.NewText,
-					EditCount:   1,
-					TimestampMs: e.Info.Timestamp.UnixMilli(),
+				// E2EE edits use the chat JID as threadId, just like revokes.
+				c.emitEvent(EventTypeMessageEdit, map[string]any{
+					"messageId":   editInfo.MessageID,
+					"threadId":    e.Info.Chat.String(),
+					"isE2EE":      true,
+					"senderJid":   e.Info.Sender.String(),
+					"senderId":    senderID,
+					"newText":     editInfo.NewText,
+					"editCount":   1,
+					"timestampMs": e.Info.Timestamp.UnixMilli(),
 				})
 			}
 			return

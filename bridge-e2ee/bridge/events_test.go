@@ -2,12 +2,16 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
+	waTypes "go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -168,6 +172,85 @@ func TestHandleE2EEConnectedClearsReconnectStatus(t *testing.T) {
 	client.handleE2EEEvent(&events.Connected{})
 	if status := client.ConnectionStatus(); status.HasFailure || status.NativeReconnecting {
 		t.Fatalf("connected status retained failure = %#v", status)
+	}
+}
+
+func decodeMessageEditData(t *testing.T, client *Client) map[string]any {
+	t.Helper()
+	if got := len(client.Events()); got != 1 {
+		t.Fatalf("got %d pending events, want one messageEdit", got)
+	}
+	wire, err := json.Marshal(<-client.Events())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event struct {
+		Type string         `json:"type"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(wire, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Type != "messageEdit" {
+		t.Fatalf("event type = %q, want messageEdit", event.Type)
+	}
+	return event.Data
+}
+
+func TestE2EEMessageEditJSONKeepsReplyTargetAndSender(t *testing.T) {
+	client := newEventPipelineTestClient(t, 0)
+	originalID, text := "mid.original", "edited"
+	edit := &waConsumerApplication.ConsumerApplication_Content_EditMessage{
+		EditMessage: &waConsumerApplication.ConsumerApplication_EditMessage{
+			Key:     &waCommon.MessageKey{ID: &originalID},
+			Message: &waCommon.MessageText{Text: &text},
+		},
+	}
+	client.handleE2EEEvent(&events.FBMessage{
+		Info: waTypes.MessageInfo{
+			MessageSource: waTypes.MessageSource{
+				Chat:   waTypes.NewJID("123", waTypes.MessengerServer),
+				Sender: waTypes.NewJID("456", waTypes.MessengerServer),
+			},
+			ID:        "mid.edit",
+			Timestamp: time.UnixMilli(1700000000123),
+		},
+		Message: &waConsumerApplication.ConsumerApplication{
+			Payload: &waConsumerApplication.ConsumerApplication_Payload{
+				Payload: &waConsumerApplication.ConsumerApplication_Payload_Content{
+					Content: &waConsumerApplication.ConsumerApplication_Content{Content: edit},
+				},
+			},
+		},
+	})
+	if len(client.Events()) == 0 || (<-client.Events()).Type != EventTypeRaw {
+		t.Fatal("missing raw event before E2EE edit")
+	}
+	data := decodeMessageEditData(t, client)
+	if data["threadId"] != "123@msgr" || data["isE2EE"] != true ||
+		data["senderJid"] != "456@msgr" || data["senderId"] != float64(456) ||
+		data["messageId"] != originalID || data["newText"] != text ||
+		data["editCount"] != float64(1) || data["timestampMs"] != float64(1700000000123) {
+		t.Fatalf("unexpected E2EE edit data = %#v", data)
+	}
+}
+
+func TestRegularMessageEditJSONKeepsMissingThread(t *testing.T) {
+	client := newEventPipelineTestClient(t, 0)
+	client.handleTable(&table.LSTable{LSEditMessage: []*table.LSEditMessage{{
+		MessageID: "mid.regular",
+		Text:      "edited",
+		EditCount: 2,
+	}}})
+	data := decodeMessageEditData(t, client)
+	if data["threadId"] != float64(0) || data["messageId"] != "mid.regular" ||
+		data["newText"] != "edited" || data["editCount"] != float64(2) {
+		t.Fatalf("unexpected regular edit data = %#v", data)
+	}
+	for _, key := range []string{"isE2EE", "senderJid", "senderId"} {
+		if _, present := data[key]; present {
+			t.Fatalf("regular edit unexpectedly included %s", key)
+		}
 	}
 }
 
@@ -416,6 +499,7 @@ func TestAuthoritativeInsertSupersedesEarlierStandaloneUpsert(t *testing.T) {
 	if message := first.Data.(*Message); message.Text != "Encrypted placeholder" {
 		t.Fatalf("standalone payload text = %q", message.Text)
 	}
+	assertStandaloneUpsertMarker(t, first, true)
 
 	client.handleTable(&table.LSTable{LSInsertMessage: []*table.LSInsertMessage{{
 		MessageId:   "mid.upgraded",
@@ -428,8 +512,39 @@ func TestAuthoritativeInsertSupersedesEarlierStandaloneUpsert(t *testing.T) {
 	if got := len(client.eventChan); got != 1 {
 		t.Fatalf("authoritative insert emitted %d events, want 1", got)
 	}
-	upgraded := (<-client.eventChan).Data.(*Message)
+	insert := <-client.eventChan
+	assertStandaloneUpsertMarker(t, insert, false)
+	upgraded := insert.Data.(*Message)
 	if upgraded.Text != "/ping" {
 		t.Fatalf("authoritative payload text = %q, want /ping", upgraded.Text)
+	}
+
+	client.handleTable(&table.LSTable{LSInsertMessage: []*table.LSInsertMessage{{
+		MessageId:   "mid.upgraded",
+		ThreadKey:   100,
+		SenderId:    200,
+		Text:        "/ping",
+		TimestampMs: now,
+	}}})
+	if got := len(client.eventChan); got != 0 {
+		t.Fatalf("replayed insert emitted %d events, want 0", got)
+	}
+}
+
+func assertStandaloneUpsertMarker(t *testing.T, event *Event, want bool) {
+	t.Helper()
+	wire, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	marker, present := decoded.Data["isStandaloneUpsert"]
+	if present != want || (want && marker != true) {
+		t.Fatalf("isStandaloneUpsert = %v, present = %t, want true only for standalone upserts", marker, present)
 	}
 }

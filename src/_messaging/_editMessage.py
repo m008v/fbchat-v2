@@ -181,6 +181,8 @@ def _publish_ls_requests(
         client: mqtt.Client, userdata: Any, flags: Any, rc: Any, properties: Any = None
     ) -> None:
         if not _rc_success(rc):
+            if transport is not None and rc in (4, 5):
+                transport._require_auth()
             state["errors"].append(f"MQTT connect failed: {rc}")
             connected.set()
             published.set()

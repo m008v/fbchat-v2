@@ -119,37 +119,50 @@ def _get_config_value(*names, default=""):
 
 
 def _build_cookie_export(session_cookies):
-    exported = []
-    for cookie in session_cookies or []:
+    if not isinstance(session_cookies, list):
+        return []
+    values = {}
+    for cookie in session_cookies:
+        if not isinstance(cookie, dict):
+            return []
         name = cookie.get("name")
         value = cookie.get("value")
-        if name is None or value is None:
-            continue
-        exported.append(f"{name}={value}; ")
-    return exported
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[!#$%&'*+.^_`|~A-Za-z0-9-]+", name)
+            or name in values
+            or not isinstance(value, str)
+            or not re.fullmatch(r"[!-~]+", value)
+            or ";" in value
+        ):
+            return []
+        values[name] = value
+    if not values.get("c_user", "").isdecimal() or not values.get("xs"):
+        return []
+    return [f"{name}={value}; " for name, value in values.items()]
 
 
 def _extract_error_payload(payload, fallback_message, *, status_code=None):
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict):
-            error.setdefault("code", status_code or error.get("code") or -1)
-            error.setdefault("error_user_msg", fallback_message)
-            return {"error": error}
-        if payload.get("error_code") or payload.get("error_msg"):
-            return {
-                "error": {
-                    "code": payload.get("error_code") or status_code or -1,
-                    "error_subcode": payload.get("error_subcode"),
-                    "error_user_title": payload.get("error_title"),
-                    "error_user_msg": payload.get("error_msg") or fallback_message,
-                    "fbtrace_id": payload.get("fbtrace_id"),
-                }
-            }
+    if not isinstance(payload, dict):
+        payload = {}
+    # Không ghép mã lỗi ở ngoài với metadata của một lỗi lồng bên trong.
+    nested = isinstance(payload.get("error"), dict)
+    error = payload["error"] if nested else payload
+    code = error.get("code" if nested else "error_code")
+    subcode = error.get("error_subcode")
+    auth_response = status_code is None or (
+        400 <= status_code < 500 and status_code != 429
+    )
+    allow_2fa = nested and auth_response and (type(code) is int or type(subcode) is int)
+    # Chỉ dùng mã số và dữ liệu challenge nội bộ. Nội dung lỗi có thể chứa secret.
     return {
         "error": {
             "error_user_msg": fallback_message,
-            "code": status_code or -1,
+            "code": code if type(code) is int else status_code or -1,
+            "error_subcode": subcode if type(subcode) is int else None,
+            "error_data": error.get("error_data") if allow_2fa else None,
+            # Lỗi phẳng hoặc phản hồi hỏng không được kích hoạt thêm lần gửi OTP.
+            "allow_2fa": allow_2fa,
         }
     }
 
@@ -157,11 +170,11 @@ def _extract_error_payload(payload, fallback_message, *, status_code=None):
 def _parse_login_response(response: httpx.Response) -> dict:
     try:
         payload = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         payload = None
 
     status_code = response.status_code
-    if status_code >= 400:
+    if not 200 <= status_code < 300:
         return _extract_error_payload(
             payload, f"HTTP {status_code}", status_code=status_code
         )
@@ -172,7 +185,46 @@ def _parse_login_response(response: httpx.Response) -> dict:
                 "code": -1,
             }
         }
+    if any(
+        key in payload
+        for key in (
+            "error",
+            "errors",
+            "error_code",
+            "error_msg",
+            "error_subcode",
+            "error_title",
+        )
+    ):
+        return _extract_error_payload(payload, "Facebook từ chối đăng nhập.")
     return payload
+
+
+def _login_result(payload):
+    if payload.get("error") is not None:
+        return jsonResults(payload, 0)
+    if not isinstance(payload.get("access_token", ""), str):
+        return _error_result("Login failed", "Facebook trả về token không hợp lệ.")
+    cookies = _build_cookie_export(payload.get("session_cookies"))
+    if not cookies:
+        return _error_result(
+            "Login failed", "Facebook không trả về cookie phiên hợp lệ."
+        )
+    return jsonResults(payload, 1, cookies)
+
+
+def _two_factor_subcode(error):
+    if not isinstance(error, dict) or error.get("allow_2fa") is False:
+        return None
+    subcode = error.get("error_subcode")
+    if type(subcode) is int and subcode in TWO_FACTOR_SUBCODES:
+        return subcode
+    return None
+
+
+def _allow_2fa_fallback(payload):
+    error = payload.get("error")
+    return isinstance(error, dict) and error.get("allow_2fa") is True
 
 
 def _login_request(url, data, headers, proxies) -> dict:
@@ -217,6 +269,24 @@ def _error_result(title, description, *, error_code=-1, error_subcode=None):
             "fbtrace_id": None,
         }
     }
+
+
+def _two_factor_input_error(user_id, first_factor, token, subcode):
+    if not user_id or not first_factor:
+        return _error_result(
+            "Missing 2FA metadata",
+            "Facebook không trả về đủ `uid` và `login_first_factor` hợp lệ cho 2FA.",
+            error_code=-3,
+            error_subcode=subcode,
+        )
+    if not token:
+        return _error_result(
+            "Missing 2FA token",
+            "Facebook yêu cầu 2FA nhưng AuthenticationGoogleCode đang trống.",
+            error_code=-2,
+            error_subcode=subcode,
+        )
+    return None
 
 
 def _validate_2fa_key(key2Fa):
@@ -338,23 +408,28 @@ class loginFacebook:
         if isinstance(error_data, str):
             try:
                 error_data = json.loads(error_data)
-            except ValueError:
+            except (ValueError, RecursionError):
                 error_data = {}
         if not isinstance(error_data, dict):
             return "", ""
-        user_id = str(
+        user_id = (
             error_data.get("uid")
             or error_data.get("userid")
             or error_data.get("user_id")
             or ""
-        ).strip()
-        first_factor = str(
+        )
+        first_factor = (
             error_data.get("login_first_factor")
             or error_data.get("first_factor")
             or error_data.get("first_factor_id")
             or ""
-        ).strip()
-        return user_id, first_factor
+        )
+        if type(user_id) not in (str, int) or not isinstance(first_factor, str):
+            return "", ""
+        user_id = str(user_id).strip()
+        if not (user_id.isascii() and user_id.isdecimal() and user_id.lstrip("0")):
+            return "", ""
+        return user_id, first_factor.strip()
 
     def _build_two_factor_form(
         self, token_2fa, user_id, first_factor, try_num, password_value=None
@@ -391,90 +466,48 @@ class loginFacebook:
         data_form = self._base_form(self.passwordFacebook, "password", 1)
         dataJson = self._login(data_form)
         error = dataJson.get("error")
-        if error is None:
-            return jsonResults(
-                dataJson, 1, _build_cookie_export(dataJson.get("session_cookies"))
-            )
-
-        error_subcode = error.get("error_subcode")
-        if error_subcode not in TWO_FACTOR_SUBCODES:
-            return jsonResults(dataJson, 0)
+        error_subcode = _two_factor_subcode(error)
+        if error_subcode is None:
+            return _login_result(dataJson)
 
         try:
             token_2fa = _get_token_2fa_local(self.twoTokenAccess)
         except ValueError as err:
             return _error_result("Invalid 2FA key", str(err), error_code=-2)
 
-        if not token_2fa:
-            return _error_result(
-                "Missing 2FA token",
-                "Facebook yêu cầu 2FA nhưng AuthenticationGoogleCode đang trống.",
-                error_code=-2,
-                error_subcode=error_subcode,
-            )
-
         user_id, first_factor = self._extract_two_factor_metadata(error)
-        if not user_id or not first_factor:
-            return _error_result(
-                "Missing 2FA metadata",
-                "Facebook không trả về đủ `uid` hoặc `login_first_factor` để hoàn tất bước 2FA.",
-                error_code=-3,
-                error_subcode=error_subcode,
-            )
+        input_error = _two_factor_input_error(
+            user_id, first_factor, token_2fa, error_subcode
+        )
+        if input_error:
+            return input_error
 
-        pass2Fa = self._run_two_factor(token_2fa, user_id, first_factor, 2)
-        if pass2Fa.get("error") is not None:
-            fallback_response = self._run_two_factor(
+        response = self._run_two_factor(token_2fa, user_id, first_factor, 2)
+        if _allow_2fa_fallback(response):
+            response = self._run_two_factor(
                 token_2fa,
                 user_id,
                 first_factor,
                 3,
                 password_value=self.passwordFacebook,
             )
-            if fallback_response.get("error") is None:
-                return jsonResults(
-                    fallback_response,
-                    1,
-                    _build_cookie_export(fallback_response.get("session_cookies")),
-                )
-        if pass2Fa.get("error") is not None:
-            is_direct_otp = DIRECT_OTP_RE.fullmatch(
-                str(self.twoTokenAccess or "").replace(" ", "").strip()
-            )
-            if not is_direct_otp:
+            _, is_direct_otp = _validate_2fa_key(self.twoTokenAccess)
+            if _allow_2fa_fallback(response) and not is_direct_otp:
                 retry_token = _get_token_2fa_local(self.twoTokenAccess)
                 if retry_token and retry_token != token_2fa:
-                    retry_response = self._run_two_factor(
-                        retry_token,
-                        user_id,
-                        first_factor,
-                        4,
+                    response = self._run_two_factor(
+                        retry_token, user_id, first_factor, 4
                     )
-                    if retry_response.get("error") is None:
-                        return jsonResults(
-                            retry_response,
-                            1,
-                            _build_cookie_export(retry_response.get("session_cookies")),
-                        )
-            return jsonResults(pass2Fa, 0)
-
-        return jsonResults(
-            pass2Fa, 1, _build_cookie_export(pass2Fa.get("session_cookies"))
-        )
+        return _login_result(response)
 
     async def main(self, *, otp_prompt: Callable[[], str] | None = None):
         """Đăng nhập async, có thể hỏi mã OTP khi nhận challenge hợp lệ."""
         data_form = self._base_form(self.passwordFacebook, "password", 1)
         dataJson = await self._login_async(data_form)
         error = dataJson.get("error")
-        if error is None:
-            return jsonResults(
-                dataJson, 1, _build_cookie_export(dataJson.get("session_cookies"))
-            )
-
-        error_subcode = error.get("error_subcode")
-        if error_subcode not in TWO_FACTOR_SUBCODES:
-            return jsonResults(dataJson, 0)
+        error_subcode = _two_factor_subcode(error)
+        if error_subcode is None:
+            return _login_result(dataJson)
 
         user_id, first_factor = self._extract_two_factor_metadata(error)
         two_factor_input = self.twoTokenAccess
@@ -485,61 +518,29 @@ class loginFacebook:
         except ValueError as err:
             return _error_result("Invalid 2FA key", str(err), error_code=-2)
 
-        if not token_2fa:
-            return _error_result(
-                "Missing 2FA token",
-                "Facebook yêu cầu 2FA nhưng AuthenticationGoogleCode đang trống.",
-                error_code=-2,
-                error_subcode=error_subcode,
-            )
+        input_error = _two_factor_input_error(
+            user_id, first_factor, token_2fa, error_subcode
+        )
+        if input_error:
+            return input_error
 
-        if not user_id or not first_factor:
-            return _error_result(
-                "Missing 2FA metadata",
-                "Facebook không trả về đủ `uid` hoặc `login_first_factor` để hoàn tất bước 2FA.",
-                error_code=-3,
-                error_subcode=error_subcode,
-            )
-
-        pass2Fa = await self._run_two_factor_async(token_2fa, user_id, first_factor, 2)
-        if pass2Fa.get("error") is not None:
-            fallback_response = await self._run_two_factor_async(
+        response = await self._run_two_factor_async(token_2fa, user_id, first_factor, 2)
+        if _allow_2fa_fallback(response):
+            response = await self._run_two_factor_async(
                 token_2fa,
                 user_id,
                 first_factor,
                 3,
                 password_value=self.passwordFacebook,
             )
-            if fallback_response.get("error") is None:
-                return jsonResults(
-                    fallback_response,
-                    1,
-                    _build_cookie_export(fallback_response.get("session_cookies")),
-                )
-        if pass2Fa.get("error") is not None:
-            is_direct_otp = DIRECT_OTP_RE.fullmatch(
-                str(two_factor_input or "").replace(" ", "").strip()
-            )
-            if not is_direct_otp:
+            _, is_direct_otp = _validate_2fa_key(two_factor_input)
+            if _allow_2fa_fallback(response) and not is_direct_otp:
                 retry_token = await GetToken2FA(two_factor_input)
                 if retry_token and retry_token != token_2fa:
-                    retry_response = await self._run_two_factor_async(
-                        retry_token,
-                        user_id,
-                        first_factor,
-                        4,
+                    response = await self._run_two_factor_async(
+                        retry_token, user_id, first_factor, 4
                     )
-                    if retry_response.get("error") is None:
-                        return jsonResults(
-                            retry_response,
-                            1,
-                            _build_cookie_export(retry_response.get("session_cookies")),
-                        )
-            return jsonResults(pass2Fa, 0)
-
-        return jsonResults(
-            pass2Fa, 1, _build_cookie_export(pass2Fa.get("session_cookies"))
-        )
+        return _login_result(response)
 
 
 loginFB = loginFacebook

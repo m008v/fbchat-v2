@@ -482,6 +482,166 @@ def test_mqtt_replay_cache_does_not_merge_different_threads(
     assert listener.messageQueue.qsize() == 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["auth_required", "configuration", "protocol"])
+async def test_cached_mqtt_diffs_ignore_an_earlier_sequence_error(
+    monkeypatch: pytest.MonkeyPatch, listener: listeningEvent, reason: str
+) -> None:
+    async def failed_lookup(data):
+        raise ConnectionFailure(reason)
+
+    monkeypatch.setattr(_all_thread_data, "func", failed_lookup)
+    assert await listener.get_last_seq_id() == 42
+    assert listener._sequence_error == reason
+    client = Mock()
+
+    assert listener._publish_pending_queue(client) is True
+    client.disconnect.assert_not_called()
+    assert listener._fatal_reason is None
+    assert not listener._reconnect_requested.is_set()
+    client.publish.assert_called_once()
+    topic, payload = client.publish.call_args.args
+    assert topic == "/messenger_sync_get_diffs"
+    queue = json.loads(payload)
+    assert queue["sync_token"] == "synthetic-sync-token"
+    assert queue["last_seq_id"] == 42
+
+
+def test_mqtt_restart_clears_old_lookup_failure_before_client_start(
+    monkeypatch: pytest.MonkeyPatch, listener: listeningEvent
+) -> None:
+    with monkeypatch.context() as lookup:
+        lookup.setattr(
+            _all_thread_data,
+            "func_blocking",
+            Mock(side_effect=ConnectionFailure("auth_required")),
+        )
+        assert listener.get_last_seq_id_blocking() == 42
+    assert listener._sequence_error == "auth_required"
+    listener.disconnect_blocking()
+    client = _client(listener, on_loop=listener.disconnect_blocking)
+    observed = []
+    client.connect.side_effect = lambda *args, **kwargs: observed.append(
+        listener._sequence_error
+    )
+    _mock_clients(monkeypatch, listener, [client])
+
+    listener.connect_mqtt_blocking()
+
+    assert observed == [None]
+    client.publish.assert_called_once()
+    assert client.publish.call_args.args[0] == "/messenger_sync_get_diffs"
+    assert listener._fatal_reason is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_first", [True, False], ids=["during", "after"])
+@pytest.mark.parametrize("old_result", ["auth_required", "configuration", "success"])
+@pytest.mark.parametrize("queue_error", [None, "auth_required"])
+async def test_older_lookup_cannot_change_overflow_result(
+    monkeypatch, listener, finish_first, old_result, queue_error
+):
+    old_started = asyncio.Event()
+    release_old = asyncio.Event()
+    queue_started = asyncio.Event()
+    release_queue = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    async def lookup(data):
+        old_started.set()
+        await release_old.wait()
+        if old_result != "success":
+            raise ConnectionFailure(old_result)
+        return {"last_seq_id": 43}
+
+    def refresh(data):
+        loop.call_soon_threadsafe(queue_started.set)
+        assert release_queue.wait(5)
+        if queue_error:
+            raise ConnectionFailure(queue_error)
+        return {"last_seq_id": 84}
+
+    monkeypatch.setattr(_all_thread_data, "func", lookup)
+    fetch = Mock(side_effect=refresh)
+    monkeypatch.setattr(_all_thread_data, "func_blocking", fetch)
+    client = Mock()
+    old = asyncio.create_task(listener.get_last_seq_id())
+    await asyncio.wait_for(old_started.wait(), 2)
+    overflow = asyncio.create_task(
+        asyncio.to_thread(
+            listener._on_message, client, None, _mqtt_message({"errorCode": 100})
+        )
+    )
+    try:
+        await asyncio.wait_for(queue_started.wait(), 2)
+        if finish_first:
+            release_old.set()
+            await asyncio.wait_for(old, 2)
+        release_queue.set()
+        await asyncio.wait_for(overflow, 2)
+        release_old.set()
+        await asyncio.wait_for(old, 2)
+    finally:
+        release_queue.set()
+        release_old.set()
+        await asyncio.gather(overflow, old, return_exceptions=True)
+
+    fetch.assert_called_once()
+    assert listener._sequence_error == queue_error
+    assert listener._fatal_reason == queue_error
+    if queue_error:
+        client.disconnect.assert_called_once()
+        client.publish.assert_not_called()
+        assert listener.lastSeqID == 42
+        assert listener.fbt == {}
+    else:
+        client.disconnect.assert_not_called()
+        client.publish.assert_called_once()
+        queue = json.loads(client.publish.call_args.args[1])
+        assert queue["initial_titan_sequence_id"] == 84
+        assert listener.lastSeqID == listener.fbt["last_seq_id"] == 84
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [None, "auth_required"])
+async def test_concurrent_readers_use_snapshot_during_mqtt_refresh(
+    monkeypatch, listener, error
+):
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def refresh(data):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        if error:
+            raise ConnectionFailure(error)
+        return {"last_seq_id": 84}
+
+    fetch = Mock(side_effect=refresh)
+    other_fetch = Mock(side_effect=AssertionError("unexpected async lookup"))
+    monkeypatch.setattr(_all_thread_data, "func_blocking", fetch)
+    monkeypatch.setattr(_all_thread_data, "func", other_fetch)
+    listener.syncToken = None
+    client = Mock()
+    publish = asyncio.create_task(
+        asyncio.to_thread(listener._publish_pending_queue, client)
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        assert await listener.get_last_seq_id() == 42
+        assert await asyncio.to_thread(listener.get_last_seq_id_blocking) == 42
+    finally:
+        release.set()
+        await asyncio.wait_for(publish, 2)
+
+    fetch.assert_called_once()
+    other_fetch.assert_not_called()
+    assert listener._sequence_error == listener._fatal_reason == error
+    assert listener.lastSeqID == (42 if error else 84)
+    assert publish.result() is (error is None)
+
+
 @pytest.mark.parametrize("reason", ["auth_required", "configuration", "protocol"])
 def test_mqtt_sequence_refresh_fatal_error_does_not_reuse_a_previous_sequence(
     monkeypatch: pytest.MonkeyPatch, listener: listeningEvent, reason: str
@@ -644,7 +804,7 @@ async def test_mqtt_repeated_cancellation_still_joins_worker_and_offloads_cleanu
         worker_release.set()
 
     monkeypatch.setattr(listener, "_run_listener", controlled_worker)
-    monkeypatch.setattr(listener, "disconnect_blocking", controlled_cleanup)
+    monkeypatch.setattr(listener, "mqtt", Mock(disconnect=controlled_cleanup))
     task = asyncio.create_task(listener.connect_mqtt())
     try:
         assert await asyncio.to_thread(worker_started.wait, 2.0)

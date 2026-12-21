@@ -94,7 +94,7 @@ Main dependencies:
 
 ### E2EE bridge
 
-`bridge-e2ee/go.mod` requires Go 1.26.10.
+`bridge-e2ee/go.mod` requires Go 1.26.12.
 
 ```bash
 git submodule update --init --recursive bridge-e2ee/meta
@@ -106,7 +106,11 @@ go build -ldflags="-s -w" -o ../build/fbchat-bridge-e2ee .
 
 Use `..\build\fbchat-bridge-e2ee.exe` on Windows.
 
-Python looks for the binary at `binary_path=`, then `FBCHAT_E2EE_BIN`, then the default path in `build/`. If the default file is missing, it downloads the release asset.
+Python checks `binary_path=`, then `FBCHAT_E2EE_BIN`, a local build and finally
+the release cache. Set `FBCHAT_E2EE_SHA256` to pin a custom build. The bridge
+checks the pin at launch and on every restart. A managed cache always needs
+a trusted digest. Missing digests and read failures leave the file in place.
+A replacement must pass verification before it replaces the old file.
 
 ---
 
@@ -154,6 +158,27 @@ Async API summary:
 | `_message_requests.py` | `await func(...)` |
 
 Blocking helpers have an explicit `_blocking` suffix. There are no redundant `func_async` or `func_sync` aliases.
+
+### Receiving messages and recovering connections (2.4.2)
+
+- If `when` raises, the bot reports the exception to `on_error` and checks
+  the remaining routes. E2EE `messageEdit` events carry the chat JID in
+  `threadId`, `isE2EE=true` and the editor's `senderJid`. This lets
+  `ctx.reply()` reply to the original chat.
+- Cancelling `get_message()` leaves the next event in the queue. Stopping
+  the listener wakes pending readers. MQTT refreshes the sequence once per
+  sync queue overflow. CONNACK 4/5 during an edit or theme change blocks
+  HTTP and MQTT on the same `AccountTransport` until the session is updated.
+- The bot checks its lease before writing a state change to the bridge.
+  Writes already in progress can finish. Startup and recovery stop retrying
+  if the bridge reports `permanent=true`, `retryable=false` or an unknown
+  failure code.
+- Webhook delivery acquires a slot before claiming the event and issuing
+  its single-use reply token. A retry stops if the token has expired or
+  was used. If a POST may have reached the receiver, retries keep the same
+  delivery ID and token deadline. Deduplicate by `X-Fbchat-Delivery`.
+- The MQTT sequence reader rejects a failed GraphQL batch. It can still
+  use a valid sequence when an optional thread entry is malformed.
 
 ### Message receipts in `MessengerBot` (2.4.1)
 
@@ -362,11 +387,12 @@ import asyncio
 task = asyncio.create_task(listener.connect_mqtt())
 try:
     while True:
-        if task.done():
-            task.result()
         event = await listener.get_message(timeout=30)
-        if event is not None:
-            print(event)
+        if event is None:
+            if listener.connection_state in {"stopped", "auth_required", "fatal"}:
+                break
+            continue
+        print(event)
 finally:
     await listener.disconnect()
     await task
@@ -378,6 +404,14 @@ finally:
 | `connect_mqtt()` | Move the blocking `paho-mqtt` loop to a worker thread |
 | `get_message(timeout=None)` | Consume the next event or return `None` |
 | `disconnect()` | Stop the client and reconnect loop |
+
+Receive timeouts must be finite, non-negative seconds. Use `None` to wait
+indefinitely or `0` to poll the queue immediately. Negative values, `NaN` and
+infinities raise `ValueError` before a message can be consumed.
+
+While MQTT fetches a sequence to create the queue, calls to `get_last_seq_id()`
+and `get_last_seq_id_blocking()` from other threads return the last known value
+or `None` if unavailable. Late responses from older lookups cannot overwrite it.
 
 Normalized event:
 
@@ -394,7 +428,9 @@ Normalized event:
 }
 ```
 
-The listener parses all deltas, verifies TLS, and uses a bounded queue. A full queue drops the oldest event and increments `droppedMessages`.
+The listener parses all deltas, verifies TLS, and uses a bounded queue. It drops the oldest event and increments `droppedMessages` only if the queue is still full when it inserts the new event.
+
+When the listener stops, pending `get_message()` and `get_message_blocking(block=True)` calls return `None`, even if the listener restarts immediately. New calls can still drain queued messages. Messages that arrive after the timeout remain available for the next call.
 
 `bodyResults` is a snapshot kept for compatibility. New bots should read the queue through `get_message()` so that consecutive events are not overwritten. An outer loop controls reconnect; do not call `connect_mqtt()` recursively from an MQTT callback, as this can create extra clients and grow the stack.
 
@@ -604,32 +640,24 @@ The wrapper decodes base64 into bytes and preserves other metadata.
 
 ## 🔐 Standalone E2EE sender
 
-`_send_e2ee.api` is a blocking compatibility sender. It can reuse a listener bridge or launch its own bridge.
+`E2EESendAPI` (`_send_e2ee.api`) supports both `send()` and `await asend()`. It can reuse a listener bridge or launch its own. For concurrent sends, use the result returned by each call. `sender.results` is shared debug state.
 
 ```python
 from fbchat_v2._messaging._send_e2ee import api as E2EESender
 
 sender = E2EESender(listener=listener)
-result = await asyncio.to_thread(
-    sender.send,
-    "100012345678",
-    "Hello",
-)
+result = await sender.asend("100012345678", "Hello")
 ```
 
-Standalone:
+For a standalone sender, use `async with` or `await sender.aconnect()`.
+The handshake checks the bridge version, capabilities and readiness of
+each requested channel. Cancelling startup closes only that attempt's
+bridge and waits for its worker before propagating cancellation.
+After `aconnect(enable_e2ee=False)`, close the sender before reconnecting with E2EE enabled.
 
 ```python
-sender = E2EESender(dataFB=data_fb)
-try:
-    await asyncio.to_thread(sender.connect)
-    result = await asyncio.to_thread(
-        sender.send_to_user,
-        "100012345678",
-        "Hello",
-    )
-finally:
-    await asyncio.to_thread(sender.close)
+async with E2EESender(dataFB=data_fb) as sender:
+    result = await sender.asend_to_user("100012345678", "Hello")
 ```
 
 New async applications should use `listener.send_e2ee_message()` directly. A standalone sender has its own pairing state and subprocess, so avoid creating one for every send.
@@ -732,7 +760,7 @@ replaced = await _createNotes.recreateNote(
 
 The `func` entry point supports `check`, `create`, `delete`, and `recreate`. Empty text or note IDs produce an error. The module sets a default lifetime of 24 hours for notes.
 
-`recreateNote` deletes and then creates; it has no server-side rollback if creation fails.
+`createNote` and `deleteNote` require the text and ID to be strings containing at least one non-whitespace character. `recreateNote` checks both values before deleting anything. If creation fails after a confirmed deletion, the error result or `TransportError` carries `deleted=True`. The server cannot roll back the deletion.
 
 ---
 

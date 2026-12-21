@@ -20,7 +20,7 @@ def _responses(*, structured: bool) -> str:
             "ok": True,
             "data": {
                 "protocolVersion": 1,
-                "bridgeVersion": "2.4.1",
+                "bridgeVersion": "2.4.2",
                 "capabilities": capabilities,
             },
         },
@@ -52,8 +52,8 @@ def test_native_smoke_requires_the_current_reconnect_contract(
     )
     monkeypatch.setattr(smoke_bridge_rpc.subprocess, "run", run)
     if structured:
-        smoke_bridge_rpc.smoke_bridge(binary, expected_version="2.4.1")
+        smoke_bridge_rpc.smoke_bridge(binary, expected_version="2.4.2")
     else:
         with pytest.raises(RuntimeError, match="structuredConnectionStatus"):
-            smoke_bridge_rpc.smoke_bridge(binary, expected_version="2.4.1")
+            smoke_bridge_rpc.smoke_bridge(binary, expected_version="2.4.2")
     assert run.call_count == 1

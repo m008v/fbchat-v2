@@ -176,8 +176,20 @@ Các method async:
 |---|---|
 | `await get_last_seq_id()` | Lấy sequence ID ban đầu |
 | `await connect_mqtt()` | Chạy MQTT loop đến khi disconnect |
-| `await get_message(timeout=None)` | Lấy event tiếp theo hoặc `None` khi timeout |
+| `await get_message(timeout=None)` | Lấy event tiếp theo hoặc `None` khi hết hạn hoặc listener đã dừng và hàng đợi rỗng |
 | `await disconnect()` | Dừng client và worker loop |
+
+Khi hủy `get_message()`, tin kế tiếp vẫn dành cho người đọc khác. Listener
+đánh thức các lệnh đang chờ khi dừng hẳn. Sau khi đọc hết tin tồn, kiểm tra
+`connection_state` để phân biệt dừng với hết thời gian chờ.
+
+Nếu MQTT báo tràn hàng đợi đồng bộ (`errorCode=100`), listener lấy lại
+sequence một lần. Khi xác thực thất bại, nó dừng trước khi gửi yêu cầu
+đồng bộ. Với `editMessage` và `changeTheme`, CONNACK 4 hoặc 5 cũng đặt
+`AccountTransport` của tài khoản vào trạng thái cần xác thực lại. Các yêu
+cầu HTTP và MQTT dùng chung transport đó sẽ bị chặn. Sau khi xác thực
+lại, hãy tạo `AccountTransport` mới. Thay cookie trên cùng một transport
+không xóa trạng thái `auth_required`.
 
 Nhận event và dừng listener:
 
@@ -187,10 +199,10 @@ import asyncio
 listener_task = asyncio.create_task(listener.connect_mqtt())
 try:
     while True:
-        if listener_task.done():
-            listener_task.result()
         event = await listener.get_message(timeout=30)
         if event is None:
+            if listener.connection_state in {"stopped", "auth_required", "fatal"}:
+                break
             continue
         print(event["body"], event["messageID"])
 finally:
@@ -310,4 +322,12 @@ await _createNotes.func(
 )
 ```
 
-`recreateNote()` xóa note rồi tạo lại và dừng khi có lỗi. Hai bước này không phải một transaction phía server: nếu xóa thành công nhưng tạo lại thất bại, note cũ đã mất.
+Từ bản nguồn `2.4.2`, `recreateNote()` kiểm tra cả `oldNoteID` và `newText`
+trước khi xóa. Mỗi giá trị phải là chuỗi có ít nhất một ký tự khác khoảng trắng.
+`createNote()` và `deleteNote()` gọi riêng áp dụng cùng quy tắc cho `text` và
+`noteID`. Nội dung hợp lệ giữ nguyên khoảng trắng ở hai đầu.
+
+Hai bước xóa và tạo chạy riêng. Nếu đã xác nhận xóa mà bước tạo trả lỗi,
+kết quả có `error=1` và `deleted=True` ở cấp ngoài. Nếu bước tạo ném
+`TransportError`, kiểm tra `getattr(exc, "deleted", False)` trên ngoại lệ.
+Server không khôi phục note cũ. Hãy kiểm tra trạng thái trước khi gửi lại.

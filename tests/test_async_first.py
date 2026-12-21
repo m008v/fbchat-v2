@@ -82,7 +82,10 @@ def test_login_uses_default_fb4a_token_without_env(monkeypatch):
             200,
             json={
                 "access_token": "access",
-                "session_cookies": [{"name": "c_user", "value": "123"}],
+                "session_cookies": [
+                    {"name": "c_user", "value": "123"},
+                    {"name": "xs", "value": "abc"},
+                ],
             },
         )
 
@@ -91,7 +94,7 @@ def test_login_uses_default_fb4a_token_without_env(monkeypatch):
     with patch("httpx.Client.post", side_effect=fake_post):
         result = login.main_blocking()
 
-    assert result["success"]["setCookies"] == "c_user=123; "
+    assert result["success"]["setCookies"] == "c_user=123; xs=abc; "
     assert calls[0]["access_token"] == DEFAULT_FB4A_APP_ACCESS_TOKEN
 
 
@@ -120,14 +123,17 @@ def test_login_preserves_fb4a_form_and_timeout(monkeypatch):
             200,
             json={
                 "access_token": "access",
-                "session_cookies": [{"name": "c_user", "value": "123"}],
+                "session_cookies": [
+                    {"name": "c_user", "value": "123"},
+                    {"name": "xs", "value": "abc"},
+                ],
             },
         )
 
     with patch("httpx.Client.post", autospec=True, side_effect=fake_post):
         result = loginFacebook("user@example.com", "secret").main_blocking()
 
-    assert result["success"]["setCookies"] == "c_user=123; "
+    assert result["success"]["setCookies"] == "c_user=123; xs=abc; "
     assert calls[0]["url"] == "https://b-graph.facebook.com/auth/login"
     assert calls[0]["timeout"] == 20
     assert calls[0]["headers"]["User-Agent"].startswith("Dalvik/2.1.0")
@@ -151,7 +157,10 @@ def test_login_two_factor_prefers_legacy_otp_password(monkeypatch):
     }
     success = {
         "access_token": "access",
-        "session_cookies": [{"name": "xs", "value": "abc"}],
+        "session_cookies": [
+            {"name": "c_user", "value": "10001"},
+            {"name": "xs", "value": "abc"},
+        ],
     }
 
     def fake_post(url, data, headers):
@@ -163,7 +172,7 @@ def test_login_two_factor_prefers_legacy_otp_password(monkeypatch):
     with patch("httpx.Client.post", side_effect=fake_post):
         result = loginFacebook("user@example.com", "secret", "123456").main_blocking()
 
-    assert result["success"]["setCookies"] == "xs=abc; "
+    assert result["success"]["setCookies"] == "c_user=10001; xs=abc; "
     assert calls[1]["credentials_type"] == "two_factor"
     assert calls[1]["password"] == "123456"
     assert calls[1]["twofactor_code"] == "123456"

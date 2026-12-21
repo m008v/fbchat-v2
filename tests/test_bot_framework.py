@@ -414,6 +414,47 @@ async def test_regular_read_receipt_dispatches_thread_watermark_without_ids() ->
     assert received.message_id == "" and received.message_ids == ()
 
 
+@pytest.mark.asyncio
+async def test_e2ee_edit_reply_keeps_chat_and_quoted_sender(monkeypatch) -> None:
+    bot = MessengerBot("support", storage=EnvSessionStorage("UNUSED"))
+    send = AsyncMock(return_value={"messageId": "reply"})
+    monkeypatch.setattr(bot, "send_text", send)
+    data = {
+        "messageId": "mid.original",
+        "threadId": "123@msgr",
+        "senderId": 456,
+        "senderJid": "456@msgr",
+        "newText": "Nội dung đã sửa",
+        "isE2EE": True,
+        "timestampMs": 1700000000123,
+        "editCount": 1,
+    }
+    raw = {"type": "messageEdit", "data": data}
+    event = parse_bridge_event("support", raw, actor="100")
+    assert event is not None and event.kind == "edit" and event.e2ee
+    assert event.target == data["threadId"] and event.sender_id == "456"
+    assert event.timestamp_ms == data["timestampMs"] and event.edit_count == 1
+    assert event.text == data["newText"] and "456@msgr" not in repr(event)
+
+    @bot.on_edit(when=lambda event: event.e2ee)
+    async def reply(ctx: BotContext) -> None:
+        await ctx.reply("Đã nhận")
+
+    assert await bot.router.dispatch(event, bot) == 1
+    send.assert_awaited_once_with(
+        "123@msgr",
+        "Đã nhận",
+        reply_to_id="mid.original",
+        reply_to_sender_jid="456@msgr",
+    )
+    assert parse_bridge_event("support", raw, actor="456") is None
+    assert parse_bridge_event("support", raw, actor="456", include_self=True) == event
+    # Dữ liệu E2EE lỗi không được biến thành lệnh trả lời qua kênh thường.
+    for target in (0, 123, "123@msgr\n"):
+        malformed = {**raw, "data": {**data, "threadId": target}}
+        assert parse_bridge_event("support", malformed) is None
+
+
 def test_parse_bridge_event_rejects_self_and_malformed_payloads() -> None:
     # Self filtering bằng cả senderId và senderJid
     assert (
@@ -606,6 +647,93 @@ async def test_router_commands_middlewares_subrouters_and_error_boundary(
         await buggy.dispatch(cmd_event, bot)
     assert captured == ["RuntimeError:message"]
     assert "xin   chào" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_failing_when_does_not_stop_listener_or_skip_next_command() -> None:
+    bot = MessengerBot("support", storage=EnvSessionStorage("UNUSED"))
+    child = bot.include_router(BotRouter())
+    seen = []
+    completed = asyncio.Event()
+
+    @bot.on_error
+    async def capture(ctx: BotContext, exc: BaseException) -> None:
+        seen.append((ctx.event.message_id, type(exc)))
+
+    @child.command("go", when=lambda event: event.text.split()[1] == "ok")
+    async def run(ctx: BotContext) -> None:
+        seen.append((ctx.event.message_id, ctx.raw_args))
+        completed.set()
+
+    class Listener:
+        def on_message(self, handler):
+            self.forward = handler
+
+        async def connect_mqtt(self):
+            for mid, text in (("bad", "/go"), ("good", "/go ok")):
+                await asyncio.to_thread(
+                    self.forward,
+                    {
+                        "type": "message",
+                        "data": {
+                            "threadId": 10,
+                            "senderId": 123,
+                            "id": mid,
+                            "text": text,
+                        },
+                    },
+                )
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(bot._run_listener(Listener(), "100"))
+    ready = asyncio.create_task(completed.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {task, ready}, timeout=2, return_when=asyncio.FIRST_COMPLETED
+        )
+        if task in done:
+            await task
+        assert done == {ready}
+        assert seen == [("bad", IndexError), ("good", "ok")]
+    finally:
+        task.cancel()
+        ready.cancel()
+        await asyncio.gather(task, ready, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_when_error_is_local_and_respects_cancellation(caplog) -> None:
+    bot = MessengerBot("support", storage=EnvSessionStorage("UNUSED"))
+    child = bot.include_router(BotRouter())
+    event = BotEvent("support", "message", text="private-text")
+    parent_error = AsyncMock()
+    bot.on_error(parent_error)
+    local_error = AsyncMock(side_effect=ValueError("private-error"))
+    child.on_error(local_error)
+    blocked, fallback = AsyncMock(), AsyncMock()
+
+    def fail(_):
+        raise RuntimeError("private-predicate")
+
+    child.on("message", when=fail, stop_on_match=True)(blocked)
+    child.on("message")(fallback)
+    with caplog.at_level(logging.WARNING):
+        assert await bot.router.dispatch(event, bot) == 1
+    parent_error.assert_not_awaited()
+    local_error.assert_awaited_once()
+    assert local_error.await_args.args[0].event is event
+    assert isinstance(local_error.await_args.args[1], RuntimeError)
+    blocked.assert_not_awaited()
+    fallback.assert_awaited_once()
+    assert caplog.records and "private-" not in caplog.text
+
+    def cancel(_):
+        raise asyncio.CancelledError
+
+    bot.on_event("message", when=cancel)(blocked)
+    with pytest.raises(asyncio.CancelledError):
+        await bot.router.dispatch(event, bot)
+    parent_error.assert_not_awaited()
 
 
 def test_router_rejects_invalid_configurations() -> None:

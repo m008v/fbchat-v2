@@ -191,7 +191,12 @@ Success returns `{"success": 1, "messages": "..."}`. GraphQL or transport failur
 
 ### `_createPost.py`
 
+> **Only use this for content you can share publicly.** The function always
+> requests a public audience and offers no other audience setting. A successful
+> response does not confirm who can see the post. Check the audience on Facebook.
+
 ```python
+# Requests a public audience (base_state=EVERYONE).
 result = await _createPost.func(
     data_fb,
     "A post from fbchat-v2",
@@ -365,7 +370,7 @@ result = await _marketplace.createItem(
     currencyItem="VND",
     decriptionItem="Good condition",
     hashtagList=["keyboard", "mechanical"],
-    typeItem="ELECTRONICS",
+    typeItem="Electronics & computers",
     photoIDList=["photo-id"],
     locationSeller={"latitude": 10.776, "longitude": 106.700},
     client=client,
@@ -429,6 +434,20 @@ Supported `commandUse` values:
 
 The legacy spelling `threadInfomation` is preserved for compatibility. Unsupported commands return an error dictionary.
 
+If Facebook omits an admin or participant list or returns `null`, `features()`
+uses an empty list and a count of `0` for that list only. Counts reflect loaded
+entries. `getAdmin` and `exportMemberListToJson` skip entries without a valid ID,
+so they may return fewer records.
+
+Thread and member names are preserved as received when they are strings.
+Other values become `None` in Python or `null` in exported JSON.
+
+`avatarUrl` accepts absolute HTTP or HTTPS URLs with a host and no credentials.
+Valid URLs retain their original signature and query parameter order. The parser
+checks syntax only. It does not fetch images or verify hosts. Invalid URLs become
+`null` in the export. Members with valid IDs are still included and the original
+`dataGet` stays unchanged.
+
 ### Thread mutations
 
 ```python
@@ -476,6 +495,12 @@ Empty names and emojis are rejected before I/O. Use `statusChoice=False` to remo
 
 ## 🌍 Reusing an HTTP client
 
+The caller's client supplies the phase timeouts unless an endpoint sets
+its own request timeout. In this example each connection attempt has a
+10-second limit. Reads, writes and pool waits each have a 30-second limit.
+The read-only thread batch makes up to three attempts on network errors
+or timeouts. Each attempt has its own limits.
+
 Use one client for a multi-request workflow:
 
 ```python
@@ -521,6 +546,12 @@ else:
 ```
 
 HTTP 200 alone does not confirm success. Facebook can return errors in GraphQL `errors`, nested payloads, or null fields.
+
+For `my_post`, archive and delete encode the current account as the story
+owner. Mutations require confirmation from the requested operation. For
+example, a reaction needs `feedback_react.success=true`. A response with
+GraphQL errors cannot confirm a partial result. Thread administration also
+checks for explicit failure in the outer response and its `payload`.
 
 ---
 

@@ -19,9 +19,14 @@ Author: @m008v (MinhHuyDev)
 
 from __future__ import annotations
 
-import httpx
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
+
+import httpx
+
+from _core._traffic import TransportError
 from _core._utils import (
     formAll,
     mainRequests,
@@ -48,6 +53,14 @@ def _normalize_privacy(privacy: str | None) -> str:
     return PRIVACY_ALIASES.get(
         str(privacy or "FRIENDS").upper(), str(privacy or "FRIENDS").upper()
     )
+
+
+def _validate_note_field(field: str, value: object) -> dict[str, Any] | None:
+    if not isinstance(value, str):
+        return {"error": 1, "messages": f"{field} must be a string."}
+    if not value.strip():
+        return {"error": 1, "messages": f"{field} cannot be empty."}
+    return None
 
 
 def _error_response(resData: dict[str, Any]) -> dict[str, Any]:
@@ -100,9 +113,12 @@ def _parse_graphql_text(text: str) -> dict[str, Any]:
     if text.startswith("for (;;);"):
         text = text.split("for (;;);", 1)[1]
     try:
-        return json.loads(text)
-    except (ValueError, json.JSONDecodeError):
+        response = json.loads(text)
+    except ValueError:
         return {"errors": [{"message": "Invalid JSON response", "raw": text[:300]}]}
+    if not isinstance(response, dict):
+        return _request_error("Phản hồi GraphQL phải là một đối tượng JSON.")
+    return response
 
 
 def _missing_mutation_response(
@@ -120,7 +136,7 @@ def _parse_create_response(
     data = response.get("data")
     node = data.get("xfb_rich_status_create") if isinstance(data, dict) else None
     status = node.get("status") if isinstance(node, dict) else None
-    if not _is_nonempty_mutation_node(status):
+    if status is None or not _is_nonempty_mutation_node(node):
         return _missing_mutation_response(
             "Facebook không trả về trạng thái tạo note hợp lệ.", response
         )
@@ -139,7 +155,7 @@ def _parse_delete_response(
 
     data = response.get("data")
     node = data.get("xfb_rich_status_delete") if isinstance(data, dict) else None
-    if not _is_nonempty_mutation_node(node):
+    if isinstance(node, list) or not _is_nonempty_mutation_node(node):
         return _missing_mutation_response(
             "Facebook không trả về trạng thái xoá note hợp lệ.", response
         )
@@ -157,11 +173,19 @@ def _is_nonempty_mutation_node(value: Any) -> bool:
         if not value:
             return False
         for field in ("success", "status"):
-            if field in value and not _is_nonempty_mutation_node(value[field]):
+            if field in value and (
+                isinstance(value[field], list)
+                or not _is_nonempty_mutation_node(value[field])
+            ):
                 return False
         for field in ("error", "error_message"):
-            if field in value and _is_nonempty_mutation_node(value[field]):
+            error = value.get(field)
+            if isinstance(error, str):
+                error = error.strip().casefold() not in {"", "0", "false"}
+            if error:
                 return False
+        if "success" in value or "status" in value:
+            return True
         return any(
             field not in {"__typename", "client_mutation_id", "error", "error_message"}
             and _is_nonempty_mutation_node(field_value)
@@ -304,6 +328,10 @@ def _createNote_blocking(
     dataFB: dict[str, Any], text: str, privacy: str = "FRIENDS"
 ) -> dict[str, Any]:
     """Tạo một note mới (mặc định tồn tại 24 giờ)."""
+    invalid = _validate_note_field("Text", text)
+    if invalid is not None:
+        return invalid
+
     variables = {
         "input": {
             "client_mutation_id": generate_client_id(),
@@ -335,11 +363,15 @@ def _deleteNote_blocking(
     noteID: str,
 ) -> dict[str, Any]:
     """Xoá note theo ID."""
+    invalid = _validate_note_field("noteID", noteID)
+    if invalid is not None:
+        return invalid
+
     variables = {
         "input": {
             "client_mutation_id": generate_client_id(),
             "actor_id": str(dataFB["FacebookID"]),
-            "rich_status_id": str(noteID),
+            "rich_status_id": noteID,
         }
     }
     resData = _post_graphql(
@@ -357,17 +389,20 @@ def _deleteNote_blocking(
 # ---------------------------------------------------------------------
 # RECREATE (delete + create)
 # ---------------------------------------------------------------------
-def re_createNote_blocking(
-    dataFB: dict[str, Any], oldNoteID: str, newText: str, privacy: str = "FRIENDS"
-) -> dict[str, Any]:
-    """Xoá note cũ rồi tạo note mới."""
-    deleted = _deleteNote_blocking(dataFB, oldNoteID)
-    if deleted.get("error"):
-        return deleted
+def _validate_recreate_input(
+    old_note_id: object, new_text: object
+) -> dict[str, Any] | None:
+    """Kiểm tra cả hai bước trước khi xoá vì không thể khôi phục note cũ."""
+    return _validate_note_field("noteID", old_note_id) or _validate_note_field(
+        "Text", new_text
+    )
 
-    created = _createNote_blocking(dataFB, newText, privacy=privacy)
+
+def _recreate_result(
+    deleted: dict[str, Any], created: dict[str, Any]
+) -> dict[str, Any]:
     if created.get("error"):
-        return created
+        return {**created, "deleted": True}
 
     return {
         "success": 1,
@@ -377,6 +412,33 @@ def re_createNote_blocking(
             "created": created.get("data"),
         },
     }
+
+
+@contextmanager
+def _mark_deleted_on_transport_error() -> Iterator[None]:
+    """Giữ nguyên lỗi transport và đánh dấu bước xoá đã được xác nhận."""
+    try:
+        yield
+    except TransportError as error:
+        setattr(error, "deleted", True)
+        raise
+
+
+def re_createNote_blocking(
+    dataFB: dict[str, Any], oldNoteID: str, newText: str, privacy: str = "FRIENDS"
+) -> dict[str, Any]:
+    """Xoá note cũ rồi tạo note mới."""
+    invalid = _validate_recreate_input(oldNoteID, newText)
+    if invalid is not None:
+        return invalid
+
+    deleted = _deleteNote_blocking(dataFB, oldNoteID)
+    if deleted.get("error"):
+        return deleted
+
+    with _mark_deleted_on_transport_error():
+        created = _createNote_blocking(dataFB, newText, privacy=privacy)
+    return _recreate_result(deleted, created)
 
 
 # ---------------------------------------------------------------------
@@ -411,14 +473,15 @@ async def checkNote(dataFB: dict[str, Any]) -> dict[str, Any]:
 async def createNote(
     dataFB: dict[str, Any], text: str, privacy: str = "FRIENDS"
 ) -> dict[str, Any]:
-    if not text:
-        return {"error": 1, "messages": "Text cannot be empty."}
+    invalid = _validate_note_field("Text", text)
+    if invalid is not None:
+        return invalid
 
     variables = {
         "input": {
             "client_mutation_id": generate_client_id(),
             "actor_id": str(dataFB["FacebookID"]),
-            "text": str(text),
+            "text": text,
             "duration": 86400,
             "note_type": "TEXT_NOTE",
             "privacy": _normalize_privacy(privacy),
@@ -438,14 +501,15 @@ async def createNote(
 
 
 async def deleteNote(dataFB: dict[str, Any], noteID: str) -> dict[str, Any]:
-    if not noteID:
-        return {"error": 1, "messages": "noteID cannot be empty."}
+    invalid = _validate_note_field("noteID", noteID)
+    if invalid is not None:
+        return invalid
 
     variables = {
         "input": {
             "client_mutation_id": generate_client_id(),
             "actor_id": str(dataFB["FacebookID"]),
-            "rich_status_id": str(noteID),
+            "rich_status_id": noteID,
         }
     }
     resData = await _post_graphql_async(
@@ -463,22 +527,17 @@ async def deleteNote(dataFB: dict[str, Any], noteID: str) -> dict[str, Any]:
 async def recreateNote(
     dataFB: dict[str, Any], oldNoteID: str, newText: str, privacy: str = "FRIENDS"
 ) -> dict[str, Any]:
+    invalid = _validate_recreate_input(oldNoteID, newText)
+    if invalid is not None:
+        return invalid
+
     deleted = await deleteNote(dataFB, oldNoteID)
     if deleted.get("error"):
         return deleted
 
-    created = await createNote(dataFB, newText, privacy=privacy)
-    if created.get("error"):
-        return created
-
-    return {
-        "success": 1,
-        "messages": "Tạo lại note thành công.",
-        "data": {
-            "deleted": deleted.get("data"),
-            "created": created.get("data"),
-        },
-    }
+    with _mark_deleted_on_transport_error():
+        created = await createNote(dataFB, newText, privacy=privacy)
+    return _recreate_result(deleted, created)
 
 
 async def func(

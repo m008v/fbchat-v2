@@ -2,24 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
-import textwrap
 import threading
 import time
 from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
+from _bridge_fixture import write_bridge_script
+from _core._storage import EnvSessionStorage
 from _messaging import _listening_e2ee as e2ee
+from _messaging._bot import BotContext, MessengerBot
 from _messaging._reconnect import ReconnectPolicy
+from _messaging._router import BotRouter
+from main import SimpleBot
 
 
 def _write_bridge_script(tmp_path: Path, source: str) -> tuple[str, ...]:
-    script = tmp_path / "fake_reconnect_bridge.py"
-    script.write_text(textwrap.dedent(source), encoding="utf-8")
-    return (sys.executable, "-u", str(script))
+    return write_bridge_script(tmp_path / "fake_reconnect_bridge.py", source)
 
 
 def _test_policy(*, max_attempts: int | None = 3) -> ReconnectPolicy:
@@ -350,6 +352,83 @@ def test_watchdog_waits_for_native_reconnect_without_respawning(tmp_path: Path) 
         bridge.close()
 
 
+def test_watchdog_syncs_both_flags_without_native_reconnect(tmp_path: Path) -> None:
+    states = [(True, True), (True, False), (False, True), (True, True)]
+    command = _write_bridge_script(
+        tmp_path,
+        f"""
+        import json
+        import sys
+
+        states = iter({states!r})
+        for raw in sys.stdin:
+            request = json.loads(raw)
+            if request["method"] == "isConnected":
+                regular, encrypted = next(states, (True, True))
+                data = {{"connected": regular, "e2eeConnected": encrypted}}
+            else:
+                data = {_hello_payload()!r}
+            print(json.dumps({{"id": request["id"], "ok": True, "data": data}}), flush=True)
+        """,
+    )
+    bridge = e2ee._BridgeProcess(Path(command[0]), command=command)
+    bridge.HEALTH_INTERVAL = 0.01
+    bridge.start_watchdog(connect_cfg={"cookies": {}}, enable_e2ee=True)
+    try:
+        for expected in states:
+            state = _wait_for_event(bridge.events, e2ee._BRIDGE_STATE_EVENT)["data"]
+            assert (state["connected"], state["e2eeConnected"]) == expected
+    finally:
+        bridge.close()
+
+
+@pytest.mark.parametrize("during_enqueue", [False, True], ids=["probe", "enqueue"])
+@pytest.mark.parametrize("encrypted", [False, True], ids=["regular", "e2ee"])
+@pytest.mark.parametrize(
+    "connected", [False, True], ids=["reconnected", "disconnected"]
+)
+def test_native_connection_event_supersedes_inflight_probe(
+    monkeypatch: pytest.MonkeyPatch,
+    connected: bool,
+    encrypted: bool,
+    during_enqueue: bool,
+) -> None:
+    # Run one probe. Simulate the reader receiving a newer transport event either
+    # before the watchdog evaluates the reply or just before it publishes it.
+    monkeypatch.setattr(e2ee._BridgeProcess, "_spawn", lambda self: 1)
+    bridge = e2ee._BridgeProcess(Path("offline-bridge"))
+    proc = Mock()
+    proc.poll.return_value = None
+    monkeypatch.setattr(bridge, "_snapshot_process", lambda: (proc, 1))
+    monkeypatch.setattr(bridge._stop_event, "wait", Mock(side_effect=[False, True]))
+    restored = "e2eeConnected" if encrypted else "reconnected"
+    native = {
+        "type": "disconnected" if connected else restored,
+        "data": {"isE2EE": encrypted, "retryable": True} if connected else None,
+    }
+    original_enqueue = bridge._enqueue_event
+
+    def probe() -> e2ee._BridgeHealth:
+        if not during_enqueue:
+            original_enqueue(native)
+        return e2ee._BridgeHealth(
+            healthy=connected,
+            connected=connected or encrypted,
+            e2ee_connected=connected or not encrypted,
+        )
+
+    def enqueue(event: dict[str, Any], **kwargs: Any) -> None:
+        if during_enqueue and event["type"] == e2ee._BRIDGE_STATE_EVENT:
+            original_enqueue(native)
+        original_enqueue(event, **kwargs)
+
+    monkeypatch.setattr(bridge, "_probe_health", probe)
+    monkeypatch.setattr(bridge, "_enqueue_event", enqueue)
+    bridge._watchdog_loop()
+    assert bridge.events.get_nowait() == native
+    assert bridge.events.empty()
+
+
 @pytest.mark.parametrize(
     ("policy", "expected_reason", "expected_retries"),
     [
@@ -593,34 +672,35 @@ async def test_cancelling_unclaimed_second_caller_does_not_stop_owner(
     monkeypatch.setattr(e2ee, "_resolve_binary", lambda: binary)
     monkeypatch.setattr(e2ee, "_BridgeProcess", lambda *args, **kwargs: bridge)
 
-    real_to_thread = asyncio.to_thread
-    release_second = asyncio.Event()
-    to_thread_calls = 0
-
-    async def controlled_to_thread(function: Any, /, *args: Any, **kwargs: Any) -> Any:
-        nonlocal to_thread_calls
-        to_thread_calls += 1
-        if to_thread_calls == 2:
-            await release_second.wait()
-        return await real_to_thread(function, *args, **kwargs)
-
-    monkeypatch.setattr(e2ee.asyncio, "to_thread", controlled_to_thread)
     listener = e2ee.listeningE2EEEvent(mock_dataFB, enable_e2ee=False)
     owner = asyncio.create_task(listener.connect_mqtt())
-    assert await real_to_thread(owner_ready.wait, 1.0)
+    loop = asyncio.get_running_loop()
+    before_claim = asyncio.Event()
+    cancelled_before_claim = threading.Event()
+    claim = listener._claim_run
 
-    second = asyncio.create_task(listener.connect_mqtt())
-    await asyncio.sleep(0)
-    second.cancel()
-    await asyncio.sleep(0)
-    release_second.set()
-    with pytest.raises(asyncio.CancelledError):
-        await second
+    def hold_second_claim(
+        *, cancelled: threading.Event, claimed: threading.Event
+    ) -> None:
+        loop.call_soon_threadsafe(before_claim.set)
+        if cancelled.wait(2.0):
+            cancelled_before_claim.set()
+        claim(cancelled=cancelled, claimed=claimed)
 
-    assert not bridge.closed.is_set()
-    assert not owner.done()
-    listener.stop()
-    await asyncio.wait_for(owner, timeout=2.0)
+    try:
+        assert await asyncio.to_thread(owner_ready.wait, 1.0)
+        monkeypatch.setattr(listener, "_claim_run", hold_second_claim)
+        second = asyncio.create_task(listener.connect_mqtt())
+        await asyncio.wait_for(before_claim.wait(), timeout=1.0)
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        assert cancelled_before_claim.is_set()
+        assert not bridge.closed.is_set()
+        assert not owner.done()
+    finally:
+        listener.stop()
+        await asyncio.wait_for(owner, timeout=2.0)
     assert bridge.closed.is_set()
 
 
@@ -677,6 +757,131 @@ def test_parent_dedupe_ignores_empty_ids_and_uses_fixed_ttl(
     listener._dispatch(first)
 
     assert delivered == [empty, empty, first, second, first]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sample", [False, True], ids=["MessengerBot", "SimpleBot"])
+async def test_authoritative_insert_reaches_command_queue_once(
+    monkeypatch: pytest.MonkeyPatch, mock_dataFB: dict[str, Any], sample: bool
+) -> None:
+    # Only the bridge is fake. Use the actual listener thread, queue and dispatcher.
+    bridge = Mock(spec=e2ee._BridgeProcess)
+    bridge.events = Queue()
+    bridge.close.side_effect = lambda: bridge.events.put({"type": "closed"})
+    factory = Mock(return_value=bridge)
+    factory.startup_timeout.return_value = 2.0
+    monkeypatch.setattr(e2ee, "_BridgeProcess", factory)
+    monkeypatch.setattr(e2ee, "_resolve_binary", lambda: Path("offline-bridge"))
+
+    def enqueue(
+        mid: str, text: str, *, provisional: bool = False, **fields: object
+    ) -> None:
+        data = {"id": mid, "threadId": 100, "senderId": 200, "text": text, **fields}
+        if provisional:
+            data["isStandaloneUpsert"] = True
+        bridge.events.put({"type": "message", "data": data})
+
+    for mid, text in (
+        ("placeholder", "Encrypted placeholder"),
+        ("empty", ""),
+        ("same", "/ping"),
+        ("trailing", "/ping  "),
+        ("case", "/PING"),
+        ("leading", " /ping"),
+    ):
+        enqueue(mid, text, provisional=True)
+        enqueue(mid, text, provisional=True)
+        enqueue(mid, "/ping")
+        enqueue(mid, "/ping replay")
+    enqueue("normal", "/ping")
+    enqueue("normal", "/ping")
+    if not sample:
+        for mid, temporary, official in (
+            ("condition", "!P", "!p"),
+            ("guard-trailing", "!p  ", "!p"),
+            ("middleware", "!!PING", "!!ping"),
+            ("alias", " !!P AbC ", "!!p AbC"),
+            ("argument", "!!p AbC", "!!p abc"),
+        ):
+            enqueue(mid, temporary, provisional=True)
+            enqueue(mid, official)
+            enqueue(mid, official)
+        for mid, command in (("guard-photo", "/photo"), ("extra-photo", "/ping")):
+            enqueue(mid, command, provisional=True)
+            enqueue(mid, command, attachments=[{"type": "image"}])
+            enqueue(mid, command, attachments=[{"type": "image"}])
+    enqueue("last", "/ping")
+
+    seen: list[str] = []
+    done = asyncio.Event()
+
+    def record(mid: str) -> None:
+        seen.append(mid)
+        if mid == "last":
+            done.set()
+
+    if sample:
+        example = SimpleBot(mock_dataFB)
+
+        async def sample_ping(message: dict[str, Any], argument: str) -> None:
+            record(message["messageID"])
+
+        example._handlers["ping"] = sample_ping
+        task = asyncio.create_task(example.run())
+    else:
+        bot = MessengerBot("test", storage=EnvSessionStorage("UNUSED"))
+
+        @bot.command("photo", when=lambda event: event.has_attachments)
+        @bot.command("ping")
+        async def ping(ctx: BotContext) -> None:
+            record(ctx.event.message_id)
+
+        child = bot.include_router(BotRouter())
+
+        @child.use
+        async def guard(ctx, call_next):
+            if ctx.event.text != "!!PING":
+                await call_next()
+
+        @child.command("p", prefix="!", when=lambda event: event.text == "!p")
+        @child.command("ping", prefix="!!", aliases=["p"])
+        async def child_ping(ctx: BotContext) -> None:
+            record(ctx.event.message_id + ctx.raw_args)
+
+        listener = e2ee.listeningE2EEEvent(mock_dataFB)
+        task = asyncio.create_task(
+            bot._run_listener(listener, mock_dataFB["FacebookID"])
+        )
+
+    try:
+        await asyncio.wait_for(done.wait(), 3)
+        expected = [
+            "placeholder",
+            "empty",
+            "same",
+            "trailing",
+            "case",
+            "leading",
+            "normal",
+        ]
+        if not sample:
+            expected.extend(
+                [
+                    "condition",
+                    "guard-trailing",
+                    "middleware",
+                    "aliasAbC",
+                    "argumentAbC",
+                    "argumentabc",
+                    "guard-photo",
+                    "extra-photo",
+                ]
+            )
+        assert seen == [*expected, "last"]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 def test_device_state_lost_reason_survives_nonretryable_wrapper() -> None:
@@ -741,13 +946,83 @@ def test_native_reconnect_events_restore_ready_flags_without_generation_barrier(
         )
     )
 
-    with pytest.raises(e2ee.BridgeError, match="retry budget"):
+    with pytest.raises(e2ee.BridgeError, match=r"watchdog stopped \(unknown\)"):
         listener._poll_loop(bridge)  # type: ignore[arg-type]
 
     assert observed[-3:] == [
         ("disconnected", False, False),
         ("reconnected", True, False),
         ("e2eeConnected", True, True),
+    ]
+
+
+def test_short_regular_outage_preserves_e2ee_and_respects_its_own_outage(
+    mock_dataFB: dict[str, Any],
+) -> None:
+    bot = MessengerBot("test", storage=EnvSessionStorage("UNUSED"))
+    listener = e2ee.listeningE2EEEvent(mock_dataFB, metrics=bot.metrics)
+    bot._listener = listener
+    bridge = Mock(spec=e2ee._BridgeProcess)
+    bridge.events = Queue()
+    listener._bridge = bridge
+    listener._update_connection_state("starting")
+    listener._connected.set()
+    listener._e2ee_connected.set()
+    listener._update_connection_state("connected")
+    assert bot.ready
+
+    observed = []
+
+    def observe(event: dict[str, Any]) -> None:
+        observed.append(
+            (
+                event["type"],
+                listener._connected.is_set(),
+                listener._e2ee_connected.is_set(),
+                bot.ready,
+            )
+        )
+
+    listener.on_message(observe)
+    regular_down = {
+        "type": "disconnected",
+        "data": {"isE2EE": False, "retryable": True},
+    }
+    encrypted_down = {
+        "type": "disconnected",
+        "data": {"isE2EE": True, "retryable": True},
+    }
+    restored = {"type": "reconnected", "data": None}
+    healthy = {
+        "type": e2ee._BRIDGE_STATE_EVENT,
+        "data": {"connected": True, "e2eeConnected": True},
+    }
+    for event in (
+        regular_down,
+        restored,
+        encrypted_down,
+        regular_down,
+        restored,
+        healthy,
+        {"type": "probe-observed"},
+        {"type": "closed"},
+        healthy,
+        {"type": "stale-probe-observed"},
+        {"type": "bridge_fatal", "reason": "unknown"},
+    ):
+        bridge.events.put(event)
+    with pytest.raises(e2ee.BridgeError, match=r"watchdog stopped \(unknown\)"):
+        listener._poll_loop(bridge)
+
+    assert observed == [
+        ("disconnected", False, True, False),
+        ("reconnected", True, True, True),
+        ("disconnected", True, False, False),
+        ("disconnected", False, False, False),
+        ("reconnected", True, False, False),
+        ("probe-observed", True, True, True),
+        ("closed", False, False, False),
+        ("stale-probe-observed", False, False, False),
     ]
 
 

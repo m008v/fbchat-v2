@@ -27,6 +27,7 @@ import (
 )
 
 const (
+	mediaDownloadTimeout            = 30 * time.Second
 	maxDownloadedMediaSize    int64 = 100 * 1024 * 1024
 	maxEncryptedMediaOverhead int64 = 64
 	mediaKeyDecodedSize             = 32
@@ -332,8 +333,12 @@ func (c *Client) DownloadMedia(rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 	client := &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: mediaDownloadTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return fmt.Errorf("too many media redirects")
@@ -342,8 +347,16 @@ func (c *Client) DownloadMedia(rawURL string) ([]byte, error) {
 			return redirectErr
 		},
 	}
-	resp, err := client.Get(parsed.String())
+	if c.mediaTransport != nil {
+		client.Transport = c.mediaTransport
+	}
+	resp, err := client.Do(req)
 	if err != nil {
+		// net/http detaches dials from the request context. Once Do returns,
+		// the transport can cancel proxy handshakes with no waiting request.
+		if c.mediaTransport != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			c.mediaTransport.CloseIdleConnections()
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()

@@ -177,7 +177,8 @@ storage.clear()
 Đặc điểm:
 
 - Giữ lại các key JSON khác khi cập nhật cookie.
-- Trả `None` nếu file thiếu, JSON lỗi hoặc key không phải chuỗi hợp lệ.
+- `load()` trả `None` nếu không đọc được cookie, kể cả khi file thiếu hoặc JSON lỗi.
+- Đọc JSON UTF-8 có hoặc không có BOM. `save()` và `clear()` báo `SessionStorageError` nếu file hiện có không đọc được hoặc không chứa một đối tượng JSON hợp lệ. File lỗi được giữ nguyên. Lỗi I/O khi ghi, thay file hoặc dọn file tạm cũng được báo qua `SessionStorageError`.
 - Báo `ValueError` nếu cookie rỗng.
 - Ghi file tạm trong cùng thư mục rồi `os.replace()`.
 - Đặt quyền `0600` trên hệ Unix sau khi tạo file tạm.
@@ -196,6 +197,14 @@ data_fb = await dataGetHome(storage=storage)
 ---
 
 ## 🌍 `_http.py`
+
+Request dùng timeout của HTTPX client do caller truyền vào, trừ khi
+endpoint đặt timeout riêng. Truyền rõ `None` sẽ tắt timeout cho request.
+Client do thư viện tạo mặc định dùng 60 giây mỗi pha.
+
+Sau khi làm mới token, batch đọc danh sách thread được phát lại tối đa
+một lần. Nếu token mới tiếp tục bị bác, `session_refreshed=False` và
+`retry_after` là số giây còn phải chờ. Cơ chế refresh không phát lại lệnh ghi.
 
 Transport dùng chung:
 
@@ -289,6 +298,15 @@ Các ID này chỉ dùng cho giao thức client, không phải token bảo mật
 ---
 
 ## 🔑 `_facebookLogin.py`
+
+Đăng nhập thành công cần HTTP 2xx, phản hồi không có lỗi API và danh sách
+cookie hợp lệ có `c_user` dạng số cùng `xs` khác rỗng. Sau 2FA cũng áp dụng
+điều kiện này. Kết quả lỗi giữ mã số, dùng mô tả cục bộ và đặt
+`fbtrace_id=None` để tránh trả lại dữ liệu nhạy cảm từ máy chủ.
+
+CLI kiểm tra phiên HTTP và yêu cầu thêm `datr`, `fr` khác rỗng trước khi lưu
+phiên cho bot mẫu. `fbchat doctor` báo riêng kết quả xác minh HTTP và điều
+kiện cookie của bot.
 
 ### API
 

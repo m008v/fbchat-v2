@@ -200,8 +200,11 @@ async def test_webhook_retries_keep_delivery_id_and_honor_retry_after(monkeypatc
     key = b"r" * 32
     bot, _ = _make_ready_bot("support", "UNUSED_RETRY")
     sleep_calls: list[float] = []
+    sleep = asyncio.sleep
 
     async def fake_sleep(seconds: float) -> None:
+        if seconds == 0:
+            return await sleep(0)
         sleep_calls.append(seconds)
 
     monkeypatch.setattr("fbchat_v2.webhook.asyncio.sleep", fake_sleep)
@@ -314,6 +317,104 @@ async def test_webhook_failure_revokes_token_on_400_but_keeps_on_read_timeout(
         )
         assert ok_resp.status == 200
         sent.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_redis", [False, True], ids=["ram", "redis"])
+@pytest.mark.parametrize(
+    ("first_error", "last_result", "reply_status", "deduplicated"),
+    [
+        pytest.param(
+            httpx.ReadTimeout, httpx.ConnectError, 200, True, id="read-connect"
+        ),
+        pytest.param(httpx.ReadTimeout, 400, 200, True, id="read-400"),
+        pytest.param(httpx.ReadTimeout, httpx.PoolTimeout, 200, True, id="read-pool"),
+        pytest.param(httpx.PoolTimeout, httpx.PoolTimeout, 410, False, id="no-pool"),
+        pytest.param(httpx.ConnectError, 400, 410, True, id="connect-400"),
+        pytest.param(
+            httpx.ConnectError, httpx.ConnectTimeout, 410, False, id="offline"
+        ),
+    ],
+)
+async def test_webhook_mixed_retries_preserve_uncertain_delivery(
+    monkeypatch, use_redis, first_error, last_result, reply_status, deduplicated
+):
+    key = b"m" * 32
+    bot, sent = _make_ready_bot("support", "UNUSED_MIXED")
+    message = BotMessage("support", 42, "mid-mixed", "hello")
+    attempts: list[httpx.Request] = []
+
+    def receiver(request: httpx.Request) -> httpx.Response:
+        attempts.append(request)
+        if len(attempts) == 1:
+            raise first_error("first attempt", request=request)
+        if len(attempts) == 2:
+            if isinstance(last_result, int):
+                return httpx.Response(last_result)
+            raise last_result("retry", request=request)
+        return httpx.Response(204)
+
+    async with FakeRedis(server=FakeServer()) as redis:
+        adapter = WebhookAdapter(
+            bot,
+            endpoint="https://webhook.example.invalid/receive",
+            secret=key,
+            redis=redis if use_redis else None,
+            retry_policy=WebhookRetryPolicy(max_attempts=2, base_delay=0.001, jitter=0),
+        )
+        app = web.Application()
+        adapter.attach(app)
+        async with (
+            TestClient(TestServer(app)) as client,
+            httpx.AsyncClient(transport=httpx.MockTransport(receiver)) as outbound,
+        ):
+            monkeypatch.setattr(adapter, "_client", outbound)
+            await adapter._forward(message)
+            assert len(attempts) == 2
+            token = json.loads(attempts[0].content)["reply_token"]
+            body = json.dumps({"reply_token": token, "text": "ok"}).encode()
+            response = await client.post(
+                "/reply", data=body, headers=_reply_headers(key, body)
+            )
+            assert response.status == reply_status
+            assert sent.await_count == (1 if reply_status == 200 else 0)
+
+            if use_redis:
+                await adapter._forward(message)
+                assert len(attempts) == (2 if deduplicated else 3)
+
+
+@pytest.mark.asyncio
+async def test_late_failure_cannot_release_a_newer_delivery(monkeypatch):
+    bot, _ = _make_ready_bot("support", "UNUSED_CLAIM")
+    event = BotMessage("support", 42, "same-id", "hello")
+    delivered = []
+    async with FakeRedis(server=FakeServer()) as db:
+        adapter = WebhookAdapter(
+            bot,
+            endpoint="https://webhook.example.invalid/hook",
+            secret=b"w" * 32,
+            redis=db,
+            retry_policy=WebhookRetryPolicy(max_attempts=1),
+        )
+
+        async def receiver(request):
+            delivered.append(request.headers[DELIVERY_HEADER])
+            if len(delivered) == 1:
+                # Hết TTL trong khi lượt cũ còn chờ. Lượt mới đã nhận HTTP 204.
+                await db.delete(adapter._redis_store._dedup_key("support", "same-id"))
+                await adapter._forward(event)
+                raise httpx.ConnectError("offline", request=request)
+            return httpx.Response(204)
+
+        async with (
+            adapter,
+            httpx.AsyncClient(transport=httpx.MockTransport(receiver)) as client,
+        ):
+            monkeypatch.setattr(adapter, "_client", client)
+            await adapter._forward(event)
+            await adapter._forward(event)
+            assert len(delivered) == len(set(delivered)) == 2
 
 
 @pytest.mark.asyncio
@@ -708,7 +809,7 @@ async def test_multi_account_guards_livez_tampered_redis_and_storage_errors(
             async def failing_get(*args, **kwargs):
                 raise RedisError("redis://internal-secret-host:6379/0")
 
-            monkeypatch.setattr(redis_client, "get", failing_get)
+            monkeypatch.setattr(redis_client, "mget", failing_get)
             outage_resp = await client.post(
                 "/reply",
                 data=tampered_body,

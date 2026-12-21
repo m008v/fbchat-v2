@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import importlib.util
+import json
 from pathlib import Path
 import sys
 from unittest.mock import AsyncMock
@@ -124,6 +125,71 @@ async def test_group_manager_poll_and_nickname_flow(samples, monkeypatch):
         assert "2. b: 1 phiếu" in await command("/results", "voter")
         assert "2. b: 1 phiếu" in await command("/close")
         assert manager.poll is None
+
+
+@pytest.mark.asyncio
+async def test_members_fallback_is_display_only_and_preserves_ids(samples, monkeypatch):
+    group = samples[1]
+    actors = [
+        {"id": "007"},
+        {"id": "008", "name": None},
+        {"id": "009", "name": ""},
+        {"id": "010", "name": " \t\u00a0"},
+        {"id": "011", "name": {"text": "hidden"}},
+        {"id": "012", "name": "Chưa có tên thật"},
+        {"id": "013", "name": "Bình"},
+    ]
+    thread = {
+        "thread_key": {"thread_fbid": "42"},
+        "all_participants": {
+            "edges": [{"node": {"messaging_actor": actor}} for actor in actors]
+        },
+    }
+    viewer = {"message_threads": {"nodes": [thread]}}
+    data = json.dumps({"o0": {"data": {"viewer": viewer}}})
+    monkeypatch.setattr(
+        group._all_thread_data, "func", AsyncMock(return_value={"dataGet": data})
+    )
+    manager = group.GroupManager("admin")
+    async with httpx.AsyncClient() as client:
+
+        async def command(body):
+            message = {"body": body, "userID": "admin", "replyToID": "42"}
+            return await manager.handle(message, {}, client)
+
+        assert (await command("/members  ")).splitlines() == [
+            "Chưa có tên: 007",
+            "Chưa có tên: 008",
+            "Chưa có tên: 009",
+            "Chưa có tên: 010",
+            "Chưa có tên: 011",
+            "Chưa có tên thật: 012",
+            "Bình: 013",
+        ]
+        assert await command("/members CHƯA CÓ TÊN") == "Chưa có tên thật: 012"
+        assert await command("/members BÌNH") == "Bình: 013"
+        assert await command("/members 007") == "Không có thành viên khớp tên."
+
+
+@pytest.mark.asyncio
+async def test_members_limits_results_after_filtering(samples, monkeypatch):
+    group = samples[1]
+    monkeypatch.setattr(
+        group._all_thread_data, "func", AsyncMock(return_value={"dataGet": "fixture"})
+    )
+    rows = [
+        json.dumps({str(i): {"nameFB": None if i < 20 else f"An {i}"}})
+        for i in range(41)
+    ]
+    monkeypatch.setattr(
+        group._all_thread_data, "features", AsyncMock(return_value=rows)
+    )
+    async with httpx.AsyncClient() as client:
+        listed = await group.find_members({}, "42", "", client)
+        filtered = await group.find_members({}, "42", "an", client)
+
+    assert listed.splitlines() == [f"Chưa có tên: {i}" for i in range(20)]
+    assert filtered.splitlines() == [f"An {i}: {i}" for i in range(20, 40)]
 
 
 @pytest.mark.asyncio

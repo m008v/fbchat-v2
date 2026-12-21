@@ -2,16 +2,19 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	armadillo "go.mau.fi/whatsmeow/proto"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
 	"go.mau.fi/whatsmeow/proto/waMsgApplication"
 	waTypes "go.mau.fi/whatsmeow/types"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix/dgw"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -33,6 +36,8 @@ type SendMessageOptions struct {
 	// E2EE Reply fields
 	E2EEReplyToID        string `json:"e2eeReplyToId,omitempty"`
 	E2EEReplyToSenderJID string `json:"e2eeReplyToSenderJid,omitempty"`
+	// Absolute RPC deadline includes time waiting in the bridge queue.
+	DeadlineUnixMs *int64 `json:"deadlineUnixMs,omitempty"`
 }
 
 // SendMessageResult result of sending a message
@@ -50,10 +55,7 @@ const (
 // SendMessage sends a text message
 func (c *Client) SendMessage(opts *SendMessageOptions) (*SendMessageResult, error) {
 	if opts.IsE2EE {
-		if !c.IsE2EEConnected() {
-			return nil, ErrE2EENotConnected
-		}
-		return c.sendE2EEMessage(opts)
+		return sendE2EEMessage(c.ctx, opts, c.Messagix.ExecuteTasks, c.snapshotE2EEClient())
 	}
 	return c.sendRegularMessage(opts)
 }
@@ -101,41 +103,90 @@ func (c *Client) sendRegularMessage(opts *SendMessageOptions) (*SendMessageResul
 	}
 
 	resp, err := c.Messagix.ExecuteTasks(c.ctx, task)
+	return regularSendResult(otid, resp, err)
+}
+
+func regularSendResult(otid int64, resp *table.LSTable, err error) (*SendMessageResult, error) {
+	result := &SendMessageResult{TimestampMs: time.Now().UnixMilli(), DeliveryStatus: DeliveryStatusUnknown}
 	if err != nil {
+		// OneOffStream writes the task before it waits for the ACK and data.
+		if errors.Is(err, dgw.ErrAckTimeout) || errors.Is(err, dgw.ErrReceiveTimeout) || errors.Is(err, dgw.ErrClosedBeforeTimeout) {
+			return result, nil
+		}
 		return nil, err
 	}
-
-	result := &SendMessageResult{
-		MessageID:   generateMID(otid),
-		TimestampMs: time.Now().UnixMilli(),
+	if resp == nil {
+		return result, nil
 	}
 
-	// Try to get actual message ID from response
+	// We submit only one task. Ignore failures explicitly tied to another
+	// OTID, and keep provider-supplied message text out of RPC errors.
 	otidStr := strconv.FormatInt(otid, 10)
-	if resp != nil {
-		for _, r := range resp.LSReplaceOptimsiticMessage {
-			if r.OfflineThreadingId == otidStr {
-				result.MessageID = r.MessageId
-				break
-			}
+	for _, failed := range resp.LSMarkOptimisticMessageFailed {
+		if failed != nil && (failed.OTID == "" || failed.OTID == otidStr) {
+			return nil, errors.New("server rejected regular message")
 		}
 	}
-
+	for _, failed := range resp.LSHandleFailedTask {
+		if failed != nil && (failed.OTID == "" || failed.OTID == otidStr) {
+			return nil, errors.New("server rejected regular message task")
+		}
+	}
+	for _, ack := range resp.LSReplaceOptimsiticMessage {
+		if ack != nil && ack.OfflineThreadingId == otidStr && strings.TrimSpace(ack.MessageId) != "" {
+			result.MessageID = ack.MessageId
+			result.DeliveryStatus = DeliveryStatusAcknowledged
+			break
+		}
+	}
 	return result, nil
 }
 
-func (c *Client) sendE2EEMessage(opts *SendMessageOptions) (*SendMessageResult, error) {
-	e2eeClient := c.snapshotE2EEClient()
-	if e2eeClient == nil || !e2eeClient.IsConnected() {
+// Leave time for the response on the listener's 60-second RPC.
+const e2eeSendTimeout = 50 * time.Second
+
+var errE2EESendExpired = errors.New("E2EE send deadline expired before message submission")
+
+// A local deadline before submission is not a retryable connection failure.
+func e2eeSetupError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errE2EESendExpired
+	}
+	return err
+}
+
+type executeMessageTasks func(context.Context, ...socket.Task) (*table.LSTable, error)
+
+type e2eeTextSender interface {
+	e2eeConnectionState
+	SendFBMessage(context.Context, waTypes.JID, armadillo.RealMessageApplicationSub,
+		*waMsgApplication.MessageApplication_Metadata, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+}
+
+func sendE2EEMessage(parent context.Context, opts *SendMessageOptions, execute executeMessageTasks, sender e2eeTextSender) (*SendMessageResult, error) {
+	start := time.Now()
+	timeout := e2eeSendTimeout
+	if opts.DeadlineUnixMs != nil {
+		timeout = min(timeout, time.UnixMilli(*opts.DeadlineUnixMs).Sub(start))
+	}
+	if timeout <= 0 {
+		return nil, errE2EESendExpired
+	}
+	if !isE2EEReady(sender) {
 		return nil, ErrE2EENotConnected
+	}
+	ctx, cancel := context.WithDeadline(parent, start.Add(timeout))
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, e2eeSetupError(err)
 	}
 
 	chatJID, err := parseJID(opts.E2EEChatJID)
 	if err != nil {
 		return nil, err
 	}
-	if err = c.ensureE2EEDM(chatJID); err != nil {
-		return nil, err
+	if err = ensureE2EEDM(ctx, execute, chatJID); err != nil {
+		return nil, e2eeSetupError(err)
 	}
 
 	waMsg := &waConsumerApplication.ConsumerApplication{
@@ -163,13 +214,23 @@ func (c *Client) sendE2EEMessage(opts *SendMessageOptions) (*SendMessageResult, 
 		}
 	}
 
+	// SendRequestExtra.Timeout starts only after encryption and submission.
+	// Keep the same context for preparation, sending and waiting for the ACK.
+	deadline, _ := ctx.Deadline()
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return nil, errE2EESendExpired
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, e2eeSetupError(err)
+	}
 	msgID := strconv.FormatInt(time.Now().UnixNano(), 10)
-	resp, err := e2eeClient.SendFBMessage(c.ctx, chatJID, waMsg, metadata, whatsmeow.SendRequestExtra{ID: msgID})
-	if err != nil {
-		if isE2EESendResponseTimeout(err) {
-			return newUnknownE2EESendResult(msgID, time.Now()), nil
-		}
+	resp, err := sender.SendFBMessage(ctx, chatJID, waMsg, metadata, whatsmeow.SendRequestExtra{ID: msgID, Timeout: remaining})
+	if err != nil && !isUnconfirmedE2EESend(err) {
 		return nil, err
+	}
+	if err != nil || !time.Now().Before(deadline) {
+		return newUnknownE2EESendResult(msgID, time.Now()), nil
 	}
 
 	return &SendMessageResult{
@@ -187,7 +248,7 @@ func newUnknownE2EESendResult(messageID string, timestamp time.Time) *SendMessag
 	}
 }
 
-func (c *Client) ensureE2EEDM(chatJID waTypes.JID) error {
+func ensureE2EEDM(ctx context.Context, execute executeMessageTasks, chatJID waTypes.JID) error {
 	if chatJID.Server != waTypes.MessengerServer || chatJID.User == "" {
 		return nil
 	}
@@ -197,7 +258,7 @@ func (c *Client) ensureE2EEDM(chatJID waTypes.JID) error {
 		return err
 	}
 
-	resp, err := c.Messagix.ExecuteTasks(c.ctx, &socket.CreateWhatsAppThreadTask{
+	resp, err := execute(ctx, &socket.CreateWhatsAppThreadTask{
 		WAJID:            threadID,
 		OfflineThreadKey: methods.GenerateEpochID(),
 		ThreadType:       table.ENCRYPTED_OVER_WA_ONE_TO_ONE,
@@ -212,19 +273,22 @@ func (c *Client) ensureE2EEDM(chatJID waTypes.JID) error {
 	if resp == nil || len(resp.LSIssueNewTask) == 0 {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	tasks := make([]socket.Task, len(resp.LSIssueNewTask))
 	for idx, task := range resp.LSIssueNewTask {
 		tasks[idx] = task
 	}
-	_, err = c.Messagix.ExecuteTasks(c.ctx, tasks...)
+	_, err = execute(ctx, tasks...)
 	return err
 }
 
-func isE2EESendResponseTimeout(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "timed out waiting for message send response")
+func isUnconfirmedE2EESend(err error) bool {
+	var disconnected *whatsmeow.DisconnectedError
+	return errors.Is(err, whatsmeow.ErrMessageTimedOut) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		(errors.As(err, &disconnected) && (disconnected.Action == "message send" || disconnected.Action == "message send (retry)"))
 }
 
 // SendReaction sends a reaction to a message
@@ -361,10 +425,6 @@ func joinStrings(strs []string) string {
 		result += s
 	}
 	return result
-}
-
-func generateMID(otid int64) string {
-	return "mid.$" + strconv.FormatInt(otid, 10)
 }
 
 func parseJID(jidStr string) (waTypes.JID, error) {

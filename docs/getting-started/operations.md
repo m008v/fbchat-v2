@@ -56,6 +56,12 @@ Worker dừng khi mất lease và chỉ nhả lease của chính mình sau khi l
 dừng. `RedisSessionStorage` lưu phiên bằng key riêng cho mỗi alias. Ứng dụng
 quản lý vòng đời Redis client. Quota vẫn nằm trong tiến trình đang giữ lease.
 
+Ngay trước khi ghi sang bridge, bot kiểm tra lease của chính lượt chạy đã
+nhận lệnh. Khi lease hết hạn hoặc gia hạn thất bại, các lệnh còn chờ như
+gửi, sửa, thu hồi, thả cảm xúc, báo đang nhập và đánh dấu đã đọc bị chặn.
+Kiểm tra tình trạng và ngắt kết nối vẫn chạy được. Lệnh đã bắt đầu ghi
+có thể hoàn tất sau khi mất lease.
+
 ## Router sự kiện, lệnh và middleware
 
 Dùng `BotRouter` cùng `BotContext` để tách nhóm lệnh, gắn middleware kiểm tra
@@ -92,6 +98,15 @@ async def guard(ctx: BotContext, call_next) -> None:
 ```
 
 Xem ví dụ hoàn chỉnh trong [examples/05_framework_bot.py](../../examples/05_framework_bot.py).
+
+Nếu điều kiện `when` ném ngoại lệ, bot chuyển lỗi cho `on_error` của router
+và tiếp tục xét các route khác. Lúc này context đã có `bot` và `event`,
+middleware của route lỗi chưa chạy.
+
+Trong `on_edit`, sự kiện E2EE có `event.e2ee=True`, `event.target` là JID
+cuộc trò chuyện và `event.sender_jid` là JID người sửa. `ctx.reply()` dùng
+đích trò chuyện đó. Nếu bản sửa tin thường thiếu ID cuộc trò chuyện,
+`event.target` là `None`.
 
 ### Xác nhận đã giao, đã đọc và đã mở nội dung
 
@@ -177,8 +192,10 @@ muốn xuất trạng thái sang OpenTelemetry.
 Ví dụ `examples/04_webhook_bot.py` dùng kho phiên của CLI và hỗ trợ bật Redis
 bằng `FB_REDIS_URL`. Sau khi cài
 `python -m pip install "fbchat-v2[encrypted-storage,redis-storage,webhook]"`
-(hoặc `-e ".[encrypted-storage,redis-storage,webhook]"` từ checkout) và đăng nhập,
-cấp `FB_WEBHOOK_URL` cùng `FB_WEBHOOK_SECRET` từ secret manager rồi chạy ví dụ.
+(hoặc `-e ".[encrypted-storage,redis-storage,webhook]"` từ checkout), chạy
+`fbchat login` từ thư mục dùng để chạy bot. Cấp `FB_WEBHOOK_URL` và khóa
+`FB_WEBHOOK_SECRET` tối thiểu 32 byte từ secret manager. Xem
+[hướng dẫn cấu hình mẫu 04](../../examples/README.md) để tạo khóa.
 App lắng nghe `127.0.0.1:8765`. Route metrics và health phù hợp với mạng vận
 hành riêng.
 
@@ -188,6 +205,15 @@ cần được phép xử lý nội dung đó. Adapter không đưa cookie, toke
 ID hội thoại hay JID vào payload. Mỗi event có `X-Fbchat-Delivery` cố định
 qua các lần retry và được bảo vệ bằng `WebhookRetryPolicy` (backoff mũ kèm
 jitter, tôn trọng `Retry-After` trên HTTP 429/503 và giới hạn `max_concurrency`).
+Nếu một lần gửi có thể đã đến dịch vụ nhận (chẳng hạn `ReadTimeout`),
+lỗi kết nối ở lần sau vẫn giữ `reply_token` và khóa chống trùng Redis đến
+hạn. Dịch vụ nhận nên khử trùng theo `X-Fbchat-Delivery`.
+
+Adapter đợi đến lượt gửi mới giữ khóa chống trùng và cấp token. Hủy khi
+đang đợi không ngăn worker khác nhận lại event. Trước mỗi lần POST,
+adapter kiểm tra token còn hiệu lực. Nếu thời gian chờ thử lại chạm
+hoặc vượt hạn token, adapter dừng gửi. Retry không gia hạn token gốc
+và không tạo lại token đã dùng.
 
 Hai chiều cùng ký **byte body gốc** bằng HMAC-SHA256 với khóa tối thiểu 32
 byte. Header `X-Fbchat-Timestamp` là Unix time tính theo giây. Header
@@ -204,14 +230,41 @@ Nếu bridge báo chưa xác nhận kết quả gửi, API trả HTTP 202 với 
 Khi truyền `redis` (hoặc truyền `BotManager(..., redis=client)` vào
 `WebhookAdapter`), adapter tự chuyển sang chế độ phân tán đa worker:
 
-- Kho `reply_token` được mã hóa Fernet bằng khóa dẫn xuất từ `secret` và kiểm tra
-  dùng một lần nguyên tử (`GETDEL`) trên Redis, chỉ giữ siêu dữ liệu đích tối
-  thiểu (không lưu nội dung tin nhắn đến vào Redis).
+- Kho `reply_token` mã hóa siêu dữ liệu đích bằng Fernet với khóa dẫn xuất
+  từ `secret`. Nội dung tin đến không được lưu trong kho token. Ingress chỉ
+  tra cứu đích. Worker đặt một khóa giữ chỗ tạm thời cho token. Nếu worker
+  chết lúc này, ingress nhả khóa khi ngừng chờ. Nếu cả hai cùng chết,
+  khóa tự hết hạn. Một yêu cầu mới có thể dùng lại token còn hạn.
+  Worker cũ không được gửi sau khi mất quyền giữ chỗ.
+- Ngay trước khi gọi bot, worker dùng `WATCH` để kiểm tra token, chủ giữ
+  chỗ và lệnh relay, rồi đánh dấu token đã dùng bằng `SET XX KEEPTTL`.
+  Nếu worker chết sau khi Redis ghi dấu, token vẫn bị tiêu kể cả khi bot
+  chưa kịp gửi. Thư viện ưu tiên tránh gửi trùng và không tự phát lại.
+  Việc giữ chỗ và hoàn token không gia hạn token gốc.
 - Bất kỳ pod/worker nào (kể cả ingress HTTP không giữ bot với `WebhookAdapter((), ...)`)
   cũng có thể nhận `POST /reply` và tự động relay lệnh phản hồi đã mã hóa tới
   đúng worker đang giữ `MessengerBot.ready` cho tài khoản đó.
 - Khóa chống trùng `(account, message_id)` tránh bắn webhook hai lần khi lease
   chuyển giao giữa worker active và standby.
+- Worker duy trì heartbeat độc lập, gửi tuần tự theo từng tài khoản và xử lý
+  song song các hàng đợi relay trong giới hạn `max_concurrency`. Khi ingress
+  ngừng chờ, nó gỡ ID của chính lệnh đó khỏi `outbox:v2`. Nếu ingress chết
+  đột ngột, worker bỏ qua các lệnh đã hết hạn.
+- Với Redis, `max_pending` giới hạn số ID đang chờ trong hàng đợi của từng
+  tài khoản, mặc định 1.024. Dùng cùng giá trị trên các ingress. Khi đầy,
+  ingress có thể thu hồi chỗ của lệnh hết hạn ở đầu hàng đợi. Nếu vẫn đầy,
+  yêu cầu mới nhận HTTP 503 `storage_unavailable` và không tiêu token.
+  Theo dõi `LLEN <namespace>:webhook:outbox:v2:<account>` khi worker chậm.
+
+Sau HTTP 503 `not_ready`, có thể thử lại cùng token còn hạn khi bot đã sẵn
+sàng. HTTP 504 `relay_timeout` hoặc lỗi mất kết nối Redis có thể xảy ra khi
+worker đã bắt đầu gửi. Tránh tự gửi lại khi chưa rõ kết quả.
+
+**Nâng cấp 2.4.2** — Dùng Redis Server từ 6.0.9 để
+[`WATCH` nhận biết khóa hết hạn](https://redis.io/docs/latest/develop/using-commands/transactions/#watch-explained).
+Cập nhật ingress và worker cùng đợt. Bản này dùng khóa
+tạm `ready:v2` và `outbox:v2` để tách hàng đợi khỏi giao thức cũ. Đợi các
+lệnh đang xử lý hoàn tất trước khi dừng worker cũ. API HTTP và cách ký giữ nguyên.
 
 ```python
 from redis.asyncio import Redis

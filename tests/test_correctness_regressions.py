@@ -1,6 +1,9 @@
 import json
-from unittest.mock import AsyncMock, Mock, patch
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 
 from _features._facebook import (
@@ -270,18 +273,17 @@ def test_reaction_uses_fresh_client_mutation_id(
 
 
 @pytest.mark.asyncio
-async def test_disconnect_delegates_blocking_work_to_thread():
-    listener = listeningEvent.__new__(listeningEvent)
-    disconnect_blocking = Mock()
-    listener.disconnect_blocking = disconnect_blocking
+async def test_disconnect_delegates_blocking_work_to_thread(mock_dataFB):
+    listener = listeningEvent(mock_dataFB)
+    client = Mock()
+    listener.mqtt = client
+    threads = []
+    client.disconnect.side_effect = lambda: threads.append(threading.get_ident())
 
-    with patch(
-        "_messaging._listening.asyncio.to_thread", new_callable=AsyncMock
-    ) as to_thread:
-        await listener.disconnect()
+    await listener.disconnect()
 
-    to_thread.assert_awaited_once_with(disconnect_blocking)
-    disconnect_blocking.assert_not_called()
+    client.disconnect.assert_called_once_with()
+    assert threads[0] != threading.get_ident()
 
 
 def test_pending_mqtt_queue_refreshes_sequence_synchronously():
@@ -338,19 +340,47 @@ def test_thread_data_blocking_entrypoint_reuses_response_parser(mock_dataFB):
     post.assert_called_once_with(mock_dataFB, None)
 
 
-def test_mqtt_overflow_refreshes_sequence_synchronously():
-    listener = listeningEvent({"FacebookID": "bot"})
+@pytest.mark.parametrize("statuses", [(403, 200), (200, 403)])
+@pytest.mark.parametrize("previous", [12, None])
+def test_mqtt_overflow_refreshes_sequence_once(mock_dataFB, previous, statuses):
+    listener = listeningEvent(mock_dataFB)
     listener.syncToken = "stale-token"
-    listener.lastSeqID = 12
-    refresh = Mock(side_effect=lambda: setattr(listener, "lastSeqID", 42))
-    listener.get_last_seq_id_blocking = refresh
-    listener.get_last_seq_id = Mock()
-    listener._publish_pending_queue = Mock()
-    message = Mock(payload=b'{"errorCode":100}')
+    listener.lastSeqID = previous
+    message = SimpleNamespace(payload=b'{"errorCode":100}')
     client = Mock()
+    threads = {"sync_sequence_id": "42", "nodes": []}
+    result = {"o0": {"data": {"viewer": {"message_threads": threads}}}}
+    responses = [
+        httpx.Response(
+            status,
+            request=httpx.Request("POST", "https://example.test/api/graphqlbatch/"),
+            json=result if status == 200 else {},
+        )
+        for status in statuses
+    ]
 
-    listener._on_message(client, None, message)
+    with patch.object(httpx.Client, "post", side_effect=responses) as post:
+        listener._on_message(client, None, message)
 
-    refresh.assert_called_once_with()
-    listener.get_last_seq_id.assert_not_called()
-    listener._publish_pending_queue.assert_called_once_with(client)
+        post.assert_called_once()
+        assert listener.syncToken is None
+        if statuses[0] == 403:
+            assert listener._fatal_reason == "auth_required"
+            assert listener._sequence_error == "auth_required"
+            assert listener.lastSeqID == previous
+            assert listener._reconnect_requested.is_set()
+            client.disconnect.assert_called_once_with()
+            client.publish.assert_not_called()
+            # Another callback before disconnect completes must not revive the client.
+            listener._on_message(client, None, message)
+            post.assert_called_once()
+            client.publish.assert_not_called()
+        else:
+            assert listener._fatal_reason is None
+            assert listener._sequence_error is None
+            assert listener.lastSeqID == 42
+            client.disconnect.assert_not_called()
+            client.publish.assert_called_once()
+            topic, payload = client.publish.call_args.args
+            assert topic == "/messenger_sync_create_queue"
+            assert json.loads(payload)["initial_titan_sequence_id"] == 42

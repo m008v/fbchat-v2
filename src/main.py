@@ -458,11 +458,20 @@ class SimpleBot:
 
     def _log_send_result(
         self, result: Mapping[str, object], transport: str, content: str
-    ) -> None:
-        if result.get("messageId") or result.get("id"):
-            log("send", f"{transport} gửi thành công: {self._content_for_log(content)}")
-        else:
+    ) -> str | None:
+        """Chỉ trả ID để thu hồi khi bridge xác nhận kết quả gửi."""
+        if result.get("deliveryStatus") == DELIVERY_STATUS_UNKNOWN:
+            log(
+                "send",
+                f"{transport} delivery UNKNOWN. Bot không tự gửi lại để tránh gửi trùng.",
+            )
+            return None
+        message_id = result.get("messageId") or result.get("id")
+        if not message_id:
             log("send", f"{transport} gửi thất bại; keys={sorted(result)}")
+            return None
+        log("send", f"{transport} gửi thành công: {self._content_for_log(content)}")
+        return str(message_id)
 
     async def _reply(self, message: dict[str, Any], content: str) -> None:
         chat_jid = message.get("chatJid")
@@ -473,16 +482,9 @@ class SimpleBot:
                 reply_to_id=str(message.get("messageID") or ""),
                 reply_to_sender_jid=str(message.get("senderJid") or ""),
             )
-            message_id = result.get("messageId") or result.get("id")
-            if result.get("deliveryStatus") == DELIVERY_STATUS_UNKNOWN:
-                log(
-                    "send",
-                    "E2EE delivery UNKNOWN; không tự retry để tránh gửi trùng.",
-                )
-                return
+            message_id = self._log_send_result(result, "E2EE", content)
             if message_id:
-                self._last_bot_message[str(chat_jid)] = (str(chat_jid), str(message_id))
-            self._log_send_result(result, "E2EE", content)
+                self._last_bot_message[str(chat_jid)] = (str(chat_jid), message_id)
             return
 
         thread_id = message.get("replyToID")

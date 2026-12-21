@@ -3,8 +3,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-import sys
-import textwrap
 import threading
 import time
 from pathlib import Path
@@ -14,14 +12,13 @@ from typing import Any
 import pytest
 
 import main as sample_main
+from _bridge_fixture import write_bridge_script
 from _messaging import _listening_e2ee as e2ee
 from _messaging import _send_e2ee as e2ee_sender
 
 
 def _write_bridge_script(tmp_path: Path, source: str) -> tuple[str, ...]:
-    script = tmp_path / "fake_bridge.py"
-    script.write_text(textwrap.dedent(source), encoding="utf-8")
-    return (sys.executable, "-u", str(script))
+    return write_bridge_script(tmp_path / "fake_bridge.py", source)
 
 
 def _wait_for_event(
@@ -53,7 +50,7 @@ def _wait_for_blocked_writer(bridge: e2ee._BridgeProcess, timeout: float = 2.0) 
 
 def _contract_script(
     *,
-    bridge_version: str = "2.4.1",
+    bridge_version: str = "2.4.2",
     connected: bool = True,
     e2ee_connected: bool = True,
 ) -> str:
@@ -91,7 +88,30 @@ def test_bridge_subprocess_contract_and_shutdown_are_hermetic(tmp_path: Path) ->
     try:
         hello = bridge._validate_contract()
         assert hello["protocolVersion"] == 1
-        assert hello["bridgeVersion"] == "2.4.1"
+        assert hello["bridgeVersion"] == "2.4.2"
+    finally:
+        bridge.close()
+    assert proc.poll() is not None
+
+
+def test_bridge_fixture_runs_in_managed_process(tmp_path: Path) -> None:
+    command = _write_bridge_script(
+        tmp_path,
+        """
+        import json
+        import os
+        import sys
+
+        for raw in sys.stdin:
+            request = json.loads(raw)
+            response = {"id": request["id"], "ok": True, "data": {"pid": os.getpid()}}
+            print(json.dumps(response), flush=True)
+        """,
+    )
+    bridge = e2ee._BridgeProcess(Path(command[0]), command=command)
+    proc = bridge._proc
+    try:
+        assert bridge.call_blocking("fixturePid", timeout=3.0)["pid"] == proc.pid
     finally:
         bridge.close()
     assert proc.poll() is not None
@@ -106,7 +126,7 @@ def test_bridge_startup_phase_preserves_original_exception(tmp_path: Path) -> No
 
         hello = {
             "protocolVersion": 1,
-            "bridgeVersion": "2.4.1",
+            "bridgeVersion": "2.4.2",
             "capabilities": [
                 "newClient", "connect", "connectE2EE", "isConnected", "events"
             ],
@@ -255,7 +275,7 @@ def test_bridge_stderr_line_limit_is_in_bytes_and_recovers_after_newline(
     )
     bridge = e2ee._BridgeProcess(Path(command[0]), command=command, log_stderr=True)
     try:
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
         bridge.close()
         bridge._stderr_thread.join(timeout=2.0)
         assert not bridge._stderr_thread.is_alive()
@@ -292,7 +312,7 @@ def test_bridge_stderr_preserves_unicode_and_redacts_across_chunk_boundaries(
     )
     bridge = e2ee._BridgeProcess(Path(command[0]), command=command, log_stderr=True)
     try:
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
         bridge.close()
         bridge._stderr_thread.join(timeout=2.0)
         assert not bridge._stderr_thread.is_alive()
@@ -329,7 +349,7 @@ def test_bridge_stderr_drains_large_secret_lines_without_blocking_rpc(
         Path(command[0]), command=command, log_stderr=log_stderr
     )
     try:
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
         bridge.close()
         bridge._stderr_thread.join(timeout=2.0)
         assert not bridge._stderr_thread.is_alive()
@@ -361,7 +381,7 @@ def test_bridge_stderr_keeps_draining_after_deeply_nested_json(
     )
     bridge = e2ee._BridgeProcess(Path(command[0]), command=command, log_stderr=True)
     try:
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
         bridge.close()
         bridge._stderr_thread.join(timeout=2.0)
         assert not bridge._stderr_thread.is_alive()
@@ -373,20 +393,31 @@ def test_bridge_stderr_keeps_draining_after_deeply_nested_json(
         bridge.close()
 
 
-@pytest.mark.parametrize("failing_method", ["newClient", "connect", "connectE2EE"])
+@pytest.mark.parametrize(
+    ("failing_method", "phase"),
+    [
+        ("newClient", "new client"),
+        ("connect", "regular connect"),
+        ("connectE2EE", "E2EE connect"),
+    ],
+)
 def test_standalone_sender_reaps_bridge_after_handshake_failure(
     monkeypatch: pytest.MonkeyPatch,
     mock_dataFB: dict[str, Any],
     failing_method: str,
+    phase: str,
 ) -> None:
     instances: list[Any] = []
 
-    class FakeBridge:
-        def __init__(self, binary: Path) -> None:
-            self.binary = binary
+    class FakeBridge(e2ee._BridgeProcess):
+        def _spawn(self) -> int:
             self.closed = False
             self.calls: list[str] = []
             instances.append(self)
+            return 1
+
+        def _generation_requires_replacement(self) -> bool:
+            return False
 
         def call_blocking(
             self,
@@ -397,8 +428,20 @@ def test_standalone_sender_reaps_bridge_after_handshake_failure(
             self.calls.append(method)
             if method == failing_method:
                 raise e2ee.BridgeError(f"{method} failed")
+            if method == "hello":
+                return {
+                    "protocolVersion": 1,
+                    "bridgeVersion": e2ee.BRIDGE_RELEASE_VERSION
+                    or e2ee._expected_package_version(),
+                    "capabilities": [
+                        *e2ee._BRIDGE_REQUIRED_CAPABILITIES,
+                        "structuredConnectionStatus",
+                    ],
+                }
             if method == "connect":
                 return {"user": {"id": "10001234567890"}}
+            if method == "isConnected":
+                return {"connected": True, "e2eeConnected": False}
             return {}
 
         def close(self) -> None:
@@ -407,10 +450,15 @@ def test_standalone_sender_reaps_bridge_after_handshake_failure(
     monkeypatch.setattr(e2ee_sender, "_BridgeProcess", FakeBridge)
     sender = e2ee_sender.api(dataFB=mock_dataFB, binary_path="fake-bridge")
 
-    with pytest.raises(e2ee.BridgeError, match=f"{failing_method} failed"):
+    with pytest.raises(
+        e2ee.BridgeStartupError, match=f"{failing_method} failed"
+    ) as err:
         sender.connect()
 
+    assert err.value.phase == phase
+    assert isinstance(err.value.__cause__, e2ee.BridgeError)
     assert len(instances) == 1
+    assert instances[0].calls[-1] == failing_method
     assert instances[0].closed is True
     assert sender._bridge is None
     assert sender._connected is False
@@ -481,6 +529,190 @@ def test_bridge_event_queue_drops_oldest_and_reports_redacted_telemetry(
         bridge.close()
 
 
+@pytest.mark.parametrize("capacity", [1, 1000])
+def test_fatal_ends_bridge_event_stream_even_during_a_burst(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capacity: int
+) -> None:
+    monkeypatch.setattr(e2ee._BridgeProcess, "MAX_EVENT_QUEUE_SIZE", capacity)
+    command = _write_bridge_script(tmp_path, _contract_script())
+    bridge = e2ee._BridgeProcess(Path(command[0]), command=command)
+    try:
+        bridge._enqueue_event({"type": "ready"})
+        bridge._emit_bridge_fatal(reason="retry_exhausted", retries=4)
+        for _ in range(1001):
+            bridge._enqueue_event({"type": "readReceipt"})
+        bridge._emit_bridge_fatal(reason="unknown", retries=0)
+
+        assert bridge.events.qsize() <= capacity
+        if capacity > 1:
+            assert bridge.events.get_nowait()["type"] == "ready"
+        terminal = bridge.events.get_nowait()
+        assert terminal["type"] == "bridge_fatal"
+        assert terminal["reason"] == "retry_exhausted"
+        assert terminal["retries"] == 4
+        assert bridge.events.empty()
+    finally:
+        bridge.close()
+
+
+@pytest.mark.parametrize(
+    ("source", "code", "policy", "reason"),
+    [
+        ("watchdog", "auth_failed", e2ee.ReconnectPolicy(), "auth_required"),
+        ("native", "checkpoint_required", e2ee.ReconnectPolicy(), "auth_required"),
+        ("native", "protocol_error", e2ee.ReconnectPolicy(), "protocol"),
+        (
+            "native",
+            "connection_failed",
+            e2ee.ReconnectPolicy(enabled=False),
+            "retry_disabled",
+        ),
+        (
+            "native",
+            "connection_failed",
+            e2ee.ReconnectPolicy(max_attempts=0),
+            "retry_exhausted",
+        ),
+    ],
+)
+def test_busy_listener_observes_terminal_error_despite_receipt_burst(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mock_dataFB: dict[str, Any],
+    source: str,
+    code: str,
+    policy: e2ee.ReconnectPolicy,
+    reason: str,
+) -> None:
+    command = _write_bridge_script(tmp_path, _contract_script())
+    bridge = e2ee._BridgeProcess(
+        Path(command[0]), command=command, reconnect_policy=policy
+    )
+    monkeypatch.setattr(e2ee, "_BridgeProcess", lambda *args, **kwargs: bridge)
+    monkeypatch.setattr(bridge, "connect_client", lambda *args, **kwargs: {})
+    bridge.HEALTH_INTERVAL = 0.01 if source == "watchdog" else 30
+    metrics = e2ee.BotMetrics()
+    listener = e2ee.listeningE2EEEvent(
+        mock_dataFB, binary_path=command[0], metrics=metrics, reconnect_policy=policy
+    )
+    busy = threading.Event()
+    probe_now = threading.Event()
+    release = threading.Event()
+    received: list[str] = []
+    errors: list[BaseException] = []
+
+    def probe() -> e2ee._BridgeHealth:
+        if not probe_now.wait(3):
+            raise e2ee.BridgeError("probe never started")
+        return e2ee._BridgeHealth(healthy=False, failure_code=code, permanent=True)
+
+    monkeypatch.setattr(bridge, "_probe_health", probe)
+
+    @listener.on_message
+    def on_message(event: dict[str, Any]) -> None:
+        received.append(event["type"])
+        busy.set()
+        if not release.wait(5):
+            errors.append(TimeoutError("callback was not released"))
+
+    def run() -> None:
+        try:
+            listener.connect_mqtt_blocking()
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert listener.wait_until_connected(3)
+        bridge._enqueue_event({"type": "typing", "data": {}})
+        assert busy.wait(3)
+        bridge._enqueue_event({"type": "message", "data": {"id": "before-error"}})
+        bridge._enqueue_event({"type": "potential_message_gap", "data": {}})
+        bridge._enqueue_event({"type": "ready", "data": {}})
+        if source == "watchdog":
+            watchdog = bridge._watchdog_thread
+            assert watchdog is not None
+            probe_now.set()
+            watchdog.join(3)
+            assert not watchdog.is_alive()
+        else:
+            bridge._enqueue_event(
+                {"type": "disconnected", "data": {"failureCode": code}}
+            )
+        for _ in range(1001):
+            bridge._enqueue_event({"type": "readReceipt", "data": {}})
+        expected = "auth_required" if reason == "auth_required" else "fatal"
+        assert listener.connection_state == expected
+        assert metrics.snapshot().connection_state == expected
+        assert not listener.wait_until_connected(0)
+        release.set()
+        worker.join(3)
+        assert not worker.is_alive()
+        assert len(errors) == 1 and isinstance(errors[0], e2ee.BridgeError)
+        assert listener.connection_status["reason"] == reason
+        expected_events = ["typing", "message", "potential_message_gap", "ready"]
+        if source == "native":
+            expected_events.append("disconnected")
+        assert received == expected_events
+        assert bridge._proc.poll() is not None
+    finally:
+        probe_now.set()
+        release.set()
+        listener.stop()
+        bridge.close()
+        worker.join(3)
+
+
+@pytest.mark.parametrize("phase", ["startup-ok", "startup-network", "watchdog"])
+def test_native_terminal_during_rpc_prevents_retry_or_respawn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, phase: str
+) -> None:
+    command = _write_bridge_script(tmp_path, _contract_script())
+    policy = e2ee.ReconnectPolicy(initial_delay=0.01, max_attempts=1)
+    bridge = e2ee._BridgeProcess(
+        Path(command[0]), command=command, reconnect_policy=policy
+    )
+    first = bridge._proc
+    calls: list[str] = []
+
+    def disconnect() -> None:
+        bridge._enqueue_event(
+            {"type": "disconnected", "data": {"failureCode": "protocol_error"}}
+        )
+
+    def rpc(method: str, params: object, timeout: float) -> dict[str, Any]:
+        calls.append(method)
+        if method == "connect":
+            disconnect()
+            if phase == "startup-network":
+                raise e2ee.BridgeError("connection reset")
+        return {"connected": True, "e2eeConnected": True}
+
+    def probe() -> e2ee._BridgeHealth:
+        disconnect()
+        raise e2ee.BridgeError("health RPC timed out")
+
+    try:
+        if phase == "watchdog":
+            bridge.HEALTH_INTERVAL = 0.01
+            monkeypatch.setattr(bridge, "_probe_health", probe)
+            watchdog = bridge.start_watchdog(enable_e2ee=False)
+            watchdog.join(3)
+            assert not watchdog.is_alive()
+        else:
+            monkeypatch.setattr(bridge, "_validate_contract", lambda: {})
+            monkeypatch.setattr(bridge, "_call_blocking_impl", rpc)
+            with pytest.raises(e2ee.BridgeStartupError):
+                bridge.connect_client({"cookies": {}}, enable_e2ee=True)
+            assert calls == ["newClient", "connect"]
+        assert bridge._proc is first
+        with pytest.raises(e2ee.BridgeError, match="protocol"):
+            bridge.call_blocking("markRead", timeout=1)
+    finally:
+        bridge.close()
+
+
 def test_bridge_contract_rejects_wrong_binary_version(tmp_path: Path) -> None:
     command = _write_bridge_script(
         tmp_path, _contract_script(bridge_version="0.0.0-incompatible")
@@ -509,7 +741,7 @@ def test_bridge_reader_ignores_valid_json_that_is_not_an_object(tmp_path: Path) 
     )
     bridge = e2ee._BridgeProcess(Path(command[0]), command=command)
     try:
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
         assert bridge._reader.is_alive()
     finally:
         bridge.close()
@@ -623,7 +855,7 @@ def test_stale_reader_exit_cannot_stop_new_generation_writer(tmp_path: Path) -> 
         assert new_generation == old_generation + 1
 
         bridge._mark_generation_exited(old_proc, old_generation, old_writer_queue)
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
         assert bridge._writer.is_alive()
     finally:
         bridge.close()
@@ -650,13 +882,19 @@ def test_bridge_writer_handles_short_raw_pipe_writes(tmp_path: Path) -> None:
 
     bridge._proc.stdin = ShortWritePipe()  # type: ignore[assignment]
     try:
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
     finally:
         bridge.close()
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [BrokenPipeError("synthetic broken pipe"), OSError("Đường ống đã đóng")],
+    ids=["broken-pipe", "localized-oserror"],
+)
 def test_writer_transport_failure_taints_generation_and_watchdog_recovers(
     tmp_path: Path,
+    failure: OSError,
 ) -> None:
     command = _write_bridge_script(tmp_path, _contract_script())
     bridge = e2ee._BridgeProcess(Path(command[0]), command=command)
@@ -666,7 +904,7 @@ def test_writer_transport_failure_taints_generation_and_watchdog_recovers(
 
     class BrokenWritePipe:
         def write(self, data: Any) -> int:
-            raise BrokenPipeError("synthetic broken pipe")
+            raise failure
 
         def flush(self) -> None:
             return None
@@ -679,8 +917,10 @@ def test_writer_transport_failure_taints_generation_and_watchdog_recovers(
     bridge.HEALTH_RPC_TIMEOUT = 0.5
     bridge.BASE_BACKOFF = 0.01
     try:
-        with pytest.raises(e2ee.BridgeError, match="write failed"):
+        with pytest.raises(e2ee.BridgeError, match="write failed") as raised:
             bridge.call_blocking("hello", timeout=0.5)
+        assert raised.value.__cause__ is failure
+        assert e2ee._classify_bridge_connection_error(raised.value) == "network"
         assert first_proc.poll() is None
         assert not bridge._writer.is_alive()
 
@@ -694,7 +934,30 @@ def test_writer_transport_failure_taints_generation_and_watchdog_recovers(
         while not isinstance(state.get("data", {}).get("generation"), int):
             state = _wait_for_event(bridge.events, e2ee._BRIDGE_STATE_EVENT)
         assert first_proc.poll() is not None
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
+    finally:
+        bridge.close()
+
+
+def test_watchdog_respawns_after_zero_byte_health_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    command = _write_bridge_script(tmp_path, _contract_script())
+    bridge = e2ee._BridgeProcess(Path(command[0]), command=command)
+    first = bridge._proc
+    generation = bridge._generation
+    try:
+        assert first.stdin is not None
+        monkeypatch.setattr(first.stdin, "write", lambda data: 0)
+        bridge.HEALTH_INTERVAL = 0.01
+        bridge.BASE_BACKOFF = 0.01
+        bridge.start_watchdog(enable_e2ee=False)
+
+        event = _wait_for_event(bridge.events, "potential_message_gap")
+        assert event["data"]["reason"] == "bridge_respawn"
+        assert event["data"]["generation"] == generation + 1
+        assert first.poll() is not None
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
     finally:
         bridge.close()
 
@@ -749,7 +1012,7 @@ def test_reader_transport_failure_taints_generation_and_watchdog_recovers(
         while not isinstance(state.get("data", {}).get("generation"), int):
             state = _wait_for_event(bridge.events, e2ee._BRIDGE_STATE_EVENT)
         assert first_proc.poll() is not None
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
     finally:
         bridge.close()
         for stream in wrapped_streams:
@@ -845,7 +1108,7 @@ def test_malformed_health_payload_stops_as_protocol_failure(
         hello_calls = 0
         hello = {{
             "protocolVersion": 1,
-            "bridgeVersion": "2.4.1",
+            "bridgeVersion": "2.4.2",
             "capabilities": [
                 "newClient", "connect", "connectE2EE", "isConnected", "events"
             ],
@@ -869,7 +1132,7 @@ def test_malformed_health_payload_stops_as_protocol_failure(
     bridge.HEALTH_RPC_TIMEOUT = 0.5
     bridge.BASE_BACKOFF = 0.01
     try:
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
         watchdog = bridge.start_watchdog(enable_e2ee=False)
 
         fatal = _wait_for_event(bridge.events, "bridge_fatal")
@@ -898,7 +1161,7 @@ def test_watchdog_does_not_kill_a_valid_long_running_rpc(tmp_path: Path) -> None
             print("launch", file=handle)
         hello = {{
             "protocolVersion": 1,
-            "bridgeVersion": "2.4.1",
+            "bridgeVersion": "2.4.2",
             "capabilities": [
                 "newClient", "connect", "connectE2EE", "isConnected", "events"
             ],
@@ -942,7 +1205,7 @@ def test_watchdog_kills_hung_rpc_and_respawns(tmp_path: Path) -> None:
             print("launch", file=handle)
         hello = {{
             "protocolVersion": 1,
-            "bridgeVersion": "2.4.1",
+            "bridgeVersion": "2.4.2",
             "capabilities": [
                 "newClient", "connect", "connectE2EE", "isConnected", "events"
             ],
@@ -1192,7 +1455,7 @@ def test_watchdog_recovers_after_blocked_pipe_write_timeout(tmp_path: Path) -> N
                 time.sleep(1)
         hello = {{
             "protocolVersion": 1,
-            "bridgeVersion": "2.4.1",
+            "bridgeVersion": "2.4.2",
             "capabilities": [
                 "newClient", "connect", "connectE2EE", "isConnected", "events"
             ],
@@ -1244,13 +1507,29 @@ def test_watchdog_recovers_after_blocked_pipe_write_timeout(tmp_path: Path) -> N
             )
         assert first_proc.poll() is not None
         assert bridge._proc is not first_proc
-        assert bridge._validate_contract()["bridgeVersion"] == "2.4.1"
+        assert bridge._validate_contract()["bridgeVersion"] == "2.4.2"
     finally:
         bridge.close()
         caller.join(timeout=1.0)
 
 
-def test_watchdog_kills_each_failed_replay_before_retry(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("replay_error", "expected_retries", "expected_reason"),
+    [
+        ({"error": "replay rejected"}, 1, "unknown"),
+        (
+            {"errorCode": "network_disconnected", "retryable": True},
+            2,
+            "retry_exhausted",
+        ),
+    ],
+)
+def test_watchdog_kills_each_failed_replay_before_retry(
+    tmp_path: Path,
+    replay_error: dict[str, Any],
+    expected_retries: int,
+    expected_reason: str,
+) -> None:
     launches = tmp_path / "launches.txt"
     first_ready = tmp_path / "first-ready.txt"
     command = _write_bridge_script(
@@ -1270,7 +1549,7 @@ def test_watchdog_kills_each_failed_replay_before_retry(tmp_path: Path) -> None:
             pathlib.Path({str(first_ready)!r}).write_text("ready", encoding="utf-8")
         hello = {{
             "protocolVersion": 1,
-            "bridgeVersion": "2.4.1",
+            "bridgeVersion": "2.4.2",
             "capabilities": [
                 "newClient", "connect", "connectE2EE", "isConnected", "events"
             ],
@@ -1282,7 +1561,7 @@ def test_watchdog_kills_each_failed_replay_before_retry(tmp_path: Path) -> None:
                 os._exit(12)
             if count > 1 and method == "newClient":
                 print(json.dumps({{
-                    "id": request["id"], "ok": False, "error": "replay rejected"
+                    "id": request["id"], "ok": False, **{replay_error!r}
                 }}), flush=True)
                 continue
             data = hello if method == "hello" else {{
@@ -1308,8 +1587,12 @@ def test_watchdog_kills_each_failed_replay_before_retry(tmp_path: Path) -> None:
             bridge.call_blocking("crash", timeout=0.5)
 
         fatal = _wait_for_event(bridge.events, "bridge_fatal")
-        assert fatal["retries"] == 2
-        assert len(launches.read_text(encoding="utf-8").splitlines()) == 3
+        assert fatal["reason"] == expected_reason
+        assert fatal["retries"] == expected_retries
+        assert (
+            len(launches.read_text(encoding="utf-8").splitlines())
+            == expected_retries + 1
+        )
         assert bridge._proc.poll() is not None
     finally:
         bridge.close()
@@ -1334,7 +1617,7 @@ def test_successful_short_lived_respawns_still_exhaust_retry_budget(
         threading.Timer(0.25, lambda: os._exit(17)).start()
         hello = {{
             "protocolVersion": 1,
-            "bridgeVersion": "2.4.1",
+            "bridgeVersion": "2.4.2",
             "capabilities": [
                 "newClient", "connect", "connectE2EE", "isConnected", "events"
             ],
@@ -1421,7 +1704,7 @@ def test_recovery_gates_external_rpc_and_timeout_covers_gate_wait(
         methods = pathlib.Path({str(methods)!r})
         hello = {{
             "protocolVersion": 1,
-            "bridgeVersion": "2.4.1",
+            "bridgeVersion": "2.4.2",
             "capabilities": [
                 "newClient", "connect", "connectE2EE", "isConnected", "events"
             ],
@@ -1800,7 +2083,7 @@ def test_listener_state_flags_follow_bridge_events(mock_dataFB: dict[str, Any]) 
         )
     )
 
-    with pytest.raises(e2ee.BridgeError, match="retry budget"):
+    with pytest.raises(e2ee.BridgeError, match=r"watchdog stopped \(unknown\)"):
         listener._poll_loop(bridge)  # type: ignore[arg-type]
 
     assert snapshots == [

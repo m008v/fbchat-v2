@@ -59,6 +59,33 @@ def use_mock_http(monkeypatch, handler):
 
 
 @pytest.mark.asyncio
+async def test_account_normalizes_stored_cookie_before_bootstrap_and_reuse(
+    tmp_path, monkeypatch
+):
+    store = EncryptedFileSessionStorage(
+        tmp_path / "session.enc", key=Fernet.generate_key()
+    )
+    store.save(" " + COOKIE_A + " \t")
+    seen = []
+
+    def handle(request):
+        seen.append(request.headers["cookie"])
+        if request.url.path == "/":
+            return home()
+        return httpx.Response(
+            200, json={"payload": {"actions": [{"message_id": "mid"}]}}
+        )
+
+    use_mock_http(monkeypatch, handle)
+    async with AccountTransport(http2=False):
+        session = await dataGetHome(storage=store)
+        assert (await SendAPI().send(session, "fixture", 900))["success"] == 1
+        assert session["cookieFacebook"] == COOKIE_A
+        assert store.load() == COOKIE_A
+        assert seen == [COOKIE_A, COOKIE_A]
+
+
+@pytest.mark.asyncio
 async def test_account_scope_pools_http_and_separates_cookies(monkeypatch):
     seen = []
 
@@ -258,6 +285,99 @@ async def test_refresh_replays_the_known_read_only_batch_in_worker(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocking", [False, True])
+async def test_rejected_refresh_reports_cooldown_without_third_read(
+    monkeypatch, blocking
+):
+    reads = []
+    homes = []
+    delayed_send = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handle(request):
+        if request.url.path == "/":
+            homes.append(request.url.path)
+            return home(token="old-token" if len(homes) == 1 else "fresh-token")
+        token = parse_qs(request.content.decode())["fb_dtsg"][0]
+        if request.url.path == "/messaging/send/":
+            assert token == "old-token"
+            delayed_send.set()
+            await asyncio.wait_for(release.wait(), 3)
+        else:
+            reads.append(token)
+        return httpx.Response(
+            200,
+            json=(
+                {"o0": {"errors": [{"extensions": {"code": "INVALID_CSRF_TOKEN"}}]}}
+                if request.url.path == "/api/graphqlbatch/"
+                else {"error": {"code": "FB_DTSG_EXPIRED"}}
+            ),
+        )
+
+    use_mock_http(monkeypatch, handle)
+    async with AccountTransport():
+        session = await dataGetHome(COOKIE_A)
+        pending = asyncio.create_task(SendAPI().send(session, "fixture", 900))
+        try:
+            await asyncio.wait_for(delayed_send.wait(), 2)
+            with pytest.raises(TransportError) as rejected:
+                if blocking:
+                    await asyncio.to_thread(_all_thread_data.func_blocking, session)
+                else:
+                    await _all_thread_data.func(session)
+        finally:
+            release.set()
+            (delayed,) = await asyncio.gather(pending, return_exceptions=True)
+        assert reads == ["old-token", "fresh-token"]
+        assert len(homes) == 2
+        assert isinstance(delayed, TransportError)
+        for error in (rejected.value, delayed):
+            assert error.reason == "session_token_expired"
+            assert not error.session_refreshed
+            assert 0 < error.retry_after <= 30
+
+        with pytest.raises(TransportError) as blocked:
+            await SendAPI().send(session, "fixture", 901)
+        assert blocked.value.reason == "session_refresh_failed"
+        assert 0 < blocked.value.retry_after <= rejected.value.retry_after
+        assert len(homes) == 2
+
+
+@pytest.mark.asyncio
+async def test_send_queued_behind_refresh_never_uses_a_rejected_token(monkeypatch):
+    refreshing = asyncio.Event()
+    release = asyncio.Event()
+    paths = []
+
+    async def handle(request):
+        paths.append(request.url.path)
+        if len(paths) == 1:
+            return home()
+        if request.url.path == "/":
+            refreshing.set()
+            await asyncio.wait_for(release.wait(), 3)
+            return home(token="new-token")
+        if request.url.path == "/api/graphqlbatch/":
+            return httpx.Response(403, json={"error": {"code": "FB_DTSG_EXPIRED"}})
+        return httpx.Response(200, json={"payload": {"actions": [{"message_id": "m"}]}})
+
+    use_mock_http(monkeypatch, handle)
+    async with AccountTransport():
+        session = await dataGetHome(COOKIE_A)
+        batch = asyncio.create_task(_all_thread_data.func(session))
+        await asyncio.wait_for(refreshing.wait(), 2)
+        queued = asyncio.create_task(SendAPI().send(session, "fixture", 900))
+        await asyncio.sleep(0)
+        release.set()
+        rejected, blocked = await asyncio.gather(batch, queued, return_exceptions=True)
+    assert paths == ["/", "/api/graphqlbatch/", "/", "/api/graphqlbatch/"]
+    assert isinstance(rejected, TransportError) and not rejected.session_refreshed
+    assert isinstance(blocked, TransportError)
+    assert blocked.reason == "session_refresh_failed"
+    assert 0 < blocked.retry_after <= rejected.retry_after
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status_code", [302, 200])
 async def test_checkpoint_blocks_requests_and_refresh(monkeypatch, status_code):
     paths = []
@@ -379,6 +499,82 @@ def test_encrypted_file_rejects_tampering_wrong_key_and_plaintext(tmp_path):
     assert path.read_text(encoding="utf-8") == plaintext
     store.clear()
     assert store.load() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        pytest.param(None, id="refresh"),
+        pytest.param(COOKIE_A, id="writer-trimmed-cookie"),
+        pytest.param("c_user=101; xs=rotated;", id="writer-rotated-cookie"),
+    ],
+)
+async def test_redis_home_compares_raw_cookie_before_saving_session(
+    monkeypatch, replacement
+):
+    fake = FakeServer()
+    key = Fernet.generate_key()
+    raw_cookie = COOKIE_A + " \t"
+    async with FakeRedis(server=fake) as first, FakeRedis(server=fake) as second:
+        store = RedisSessionStorage(first, name="fixture-account", key=key)
+        writer = RedisSessionStorage(second, name="fixture-account", key=key)
+        await store.asave_session({"cookieFacebook": raw_cookie, "fb_dtsg": "old"})
+        assert await writer.load() == raw_cookie
+
+        async def handle(request):
+            assert request.headers["cookie"] == COOKIE_A
+            if replacement is not None:
+                # Another client writes between the initial read and the HTTP response.
+                await writer.asave_session(
+                    {"cookieFacebook": replacement, "fb_dtsg": "writer-token"}
+                )
+            return home(token="fresh-token")
+
+        use_mock_http(monkeypatch, handle)
+        if replacement is None:
+            session = await dataGetHome(storage=store)
+            assert session["cookieFacebook"] == COOKIE_A
+            assert session["fb_dtsg"] == "fresh-token"
+            saved = await writer.load_session()
+            assert saved["cookieFacebook"] == COOKIE_A
+            assert saved["fb_dtsg"] == "fresh-token"
+        else:
+            with pytest.raises(SessionStorageError, match="Cookie trong kho đã đổi"):
+                await dataGetHome(storage=store)
+            assert await store.load_session() == {
+                "cookieFacebook": replacement,
+                "fb_dtsg": "writer-token",
+            }
+
+
+@pytest.mark.asyncio
+async def test_redis_token_refresh_uses_normalized_cookie_after_bootstrap(monkeypatch):
+    tokens = iter(("old-token", "fresh-token"))
+
+    def handle(request):
+        assert request.headers["cookie"] == COOKIE_A
+        if request.url.path == "/":
+            return home(token=next(tokens))
+        return httpx.Response(403, json={"error": {"code": "FB_DTSG_EXPIRED"}})
+
+    use_mock_http(monkeypatch, handle)
+    async with FakeRedis() as redis, AccountTransport(http2=False):
+        store = RedisSessionStorage(
+            redis, name="fixture-account", key=Fernet.generate_key()
+        )
+        await store.save(COOKIE_A + " \t")
+        session = await dataGetHome(storage=store)
+        assert await store.load() == COOKIE_A
+        assert session["fb_dtsg"] == "old-token"
+
+        with pytest.raises(TransportError) as expired:
+            await SendAPI().send(session, "fixture", 900)
+        assert expired.value.reason == "session_token_expired"
+        assert expired.value.session_refreshed
+        saved = await store.load_session()
+        assert saved["cookieFacebook"] == session["cookieFacebook"] == COOKIE_A
+        assert saved["fb_dtsg"] == session["fb_dtsg"] == "fresh-token"
 
 
 @pytest.mark.asyncio

@@ -22,11 +22,15 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import math
+import queue
 import ssl
+import sys
 import threading
 import time
-from collections import OrderedDict
-from queue import Empty, Full, Queue
+from collections import OrderedDict, deque
+from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -48,6 +52,7 @@ from _messaging._reconnect import (
     ReconnectPolicy,
     classify_connection_error,
     finish_listener_worker,
+    run_listener_worker,
 )
 
 if TYPE_CHECKING:
@@ -57,6 +62,83 @@ DEFAULT_MESSAGE_QUEUE_MAXSIZE = 1000
 _CONNECT_TIMEOUT_SECONDS = 5.0
 _MESSAGE_DEDUPE_TTL_SECONDS = 600.0
 _MESSAGE_DEDUPE_MAXSIZE = 4096
+
+
+def _validate_receive_timeout(timeout: float | None) -> None:
+    if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
+        raise ValueError("'timeout' must be a finite, non-negative number")
+
+
+class _MessageQueue(queue.Queue[dict[str, Any]]):
+    """Keep arrival times in lockstep with blocking reads and overflow drops."""
+
+    def __init__(self, maxsize: int, notify: Callable[[], None]) -> None:
+        super().__init__(maxsize)
+        self._arrivals: deque[float] = deque()
+        self._notify = notify
+
+    def put(
+        self, item: dict[str, Any], block: bool = True, timeout: float | None = None
+    ) -> None:
+        super().put(item, block=block, timeout=timeout)
+        # Release the queue mutex before taking the listener's receive lock.
+        self._notify()
+
+    if sys.version_info >= (3, 13):
+
+        def shutdown(self, immediate: bool = False) -> None:
+            super().shutdown(immediate)
+            self._notify()
+
+    def put_latest(self, item: dict[str, Any]) -> bool:
+        """Insert an event and report whether it actually displaced another."""
+        try:
+            self.put_nowait(item)
+            return False
+        except queue.Full:
+            # A reader may have made space since put_nowait() failed.
+            with self.not_full:
+                if sys.version_info >= (3, 13) and self.is_shutdown:
+                    raise queue.ShutDown
+                dropped = self.maxsize > 0 and self._qsize() >= self.maxsize
+                if dropped:
+                    self._get()
+                else:
+                    # A replacement inherits the discarded item's task slot.
+                    self.unfinished_tasks += 1
+                self._put(item)
+                self.not_empty.notify()
+            self._notify()
+            return dropped
+
+    # Queue calls both hooks under its mutex, including for get_nowait().
+    def _put(self, item: dict[str, Any]) -> None:
+        self._arrivals.append(time.monotonic())
+        super()._put(item)
+
+    def _get(self) -> dict[str, Any]:
+        self._arrivals.popleft()
+        return super()._get()
+
+    def get_if_ready(
+        self, deadline: float | None, *, raise_on_shutdown: bool = False
+    ) -> dict[str, Any] | None:
+        # A wake-up may belong to a message already taken by another reader.
+        # Check the actual head and remove it under the same queue lock.
+        with self.not_empty:
+            if not self._arrivals:
+                if (
+                    sys.version_info >= (3, 13)
+                    and raise_on_shutdown
+                    and self.is_shutdown
+                ):
+                    raise queue.ShutDown
+                return None
+            if deadline is not None and self._arrivals[0] > deadline:
+                return None
+            item = self._get()
+            self.not_full.notify()
+            return item
 
 
 class listeningEvent:
@@ -80,7 +162,12 @@ class listeningEvent:
 
         self.bodyResults = self._fresh_body_results()
         self.messageQueueMaxSize = queue_size
-        self.messageQueue: Queue[dict[str, Any]] = Queue(maxsize=queue_size)
+        self.messageQueue = _MessageQueue(queue_size, self._wake_message_waiters)
+        self._receive_lock = threading.Lock()
+        self._receive_ready = threading.Condition(self._receive_lock)
+        self._receive_generation = 0
+        self._receivers: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
+        self._pending_starts: set[threading.Event] = set()
         self.droppedMessages = 0
         self.syncToken: str | None = None
         self.lastSeqID: int | None = None
@@ -106,6 +193,9 @@ class listeningEvent:
         self._client_lock = threading.Lock()
         self._fatal_reason: str | None = None
         self._connected_since: float | None = None
+        self._sequence_lock = threading.Lock()
+        self._sequence_generation = 0
+        self._queue_lookup_thread: int | None = None
         self._sequence_error: str | None = None
         self._dedupe_lock = threading.Lock()
         self._recent_messages: OrderedDict[tuple[str, str], float] = OrderedDict()
@@ -177,38 +267,100 @@ class listeningEvent:
     def get_message_blocking(
         self, block: bool = False, timeout: float | None = None
     ) -> dict[str, Any] | None:
-        try:
-            return self.messageQueue.get(
-                block=block, timeout=timeout if block else None
-            )
-        except Empty:
-            return None
+        """Chờ tối đa đến khi phiên hiện tại dừng, vẫn cho phép đọc tin có sẵn."""
+        if block:
+            _validate_receive_timeout(timeout)
+        deadline = time.monotonic() + timeout if block and timeout is not None else None
+        with self._receive_ready:
+            generation = self._receive_generation
+            while generation == self._receive_generation:
+                body = self.messageQueue.get_if_ready(deadline, raise_on_shutdown=True)
+                if body is not None or not block or self._stop_event.is_set():
+                    return body
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    return None
+                self._receive_ready.wait(remaining)
+        return None
 
     async def get_message(self, timeout: float | None = None) -> dict[str, Any] | None:
-        """Chờ một tin nhắn mà không chặn event loop."""
-        return await asyncio.to_thread(self.get_message_blocking, True, timeout)
+        """Chờ tin nhắn, trả None khi hết hạn hoặc đã ngắt kết nối và queue rỗng."""
+        _validate_receive_timeout(timeout)
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        generation: int | None = None
+        while True:
+            # Check and subscribe atomically with respect to notification.
+            with self._receive_lock:
+                if generation is not None and generation != self._receive_generation:
+                    return None
+                # A graceful shutdown can follow the last put while its
+                # notification waits for this lock. Drain before returning None.
+                shutdown = sys.version_info >= (3, 13) and self.messageQueue.is_shutdown
+                body = self.messageQueue.get_if_ready(deadline)
+                if body is not None or self._stop_event.is_set() or shutdown:
+                    return body
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    return None
+                generation = self._receive_generation
+                ready = asyncio.Event()
+                self._receivers[ready] = loop
+
+            timer = None
+            try:
+                if remaining is not None:
+                    timer = loop.call_later(remaining, ready.set)
+                await ready.wait()
+            finally:
+                if timer is not None:
+                    timer.cancel()
+                with self._receive_lock:
+                    self._receivers.pop(ready, None)
+
+    def _wake_message_waiters(self) -> None:
+        with self._receive_ready:
+            self._receive_ready.notify_all()
+            if not self._receivers:
+                return
+            waiters, self._receivers = self._receivers, {}
+        for ready, loop in waiters.items():
+            try:
+                loop.call_soon_threadsafe(ready.set)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
+
+    def _stop_receiving(
+        self, *, only_if_idle: bool = False, owner: threading.Event | None = None
+    ) -> mqtt.Client | None:
+        with self._receive_lock:
+            # Cancellation cleanup may run after a new listener has started.
+            if owner is not None and not owner.is_set():
+                return None
+            if only_if_idle and (self._run_lock.locked() or self._pending_starts):
+                return None
+            self._stop_event.set()
+            # Invalidate scheduled wake-ups and starts queued before this stop.
+            self._receive_generation += 1
+            for cancelled in self._pending_starts:
+                cancelled.set()
+            with self._client_lock:
+                client = self.mqtt
+        self._wake_message_waiters()
+        return client
 
     def _publish_body_results(self, body: dict[str, Any]) -> None:
         self.bodyResults = body
-        try:
-            self.messageQueue.put_nowait(body)
-            return
-        except Full:
-            try:
-                self.messageQueue.get_nowait()
-            except Empty:
-                pass
-
-        self.droppedMessages += 1
-        _safe_print(
-            f"[{datetime.datetime.now()}] Hàng đợi đầy "
-            f"(max={self.messageQueueMaxSize}); đã bỏ tin cũ nhất; "
-            f"tổng số tin bị bỏ={self.droppedMessages}"
-        )
-        try:
-            self.messageQueue.put_nowait(body)
-        except Full:
-            self.droppedMessages += 1
+        if self.messageQueue.put_latest(body):
+            with self._receive_lock:
+                self.droppedMessages += 1
+                dropped = self.droppedMessages
+            _safe_print(
+                f"[{datetime.datetime.now()}] Hàng đợi đầy "
+                f"(max={self.messageQueueMaxSize}); đã bỏ tin cũ nhất; "
+                f"tổng số tin bị bỏ={dropped}"
+            )
 
     def _body_from_delta(self, delta: Any) -> dict[str, Any] | None:
         if not isinstance(delta, dict):
@@ -263,74 +415,110 @@ class listeningEvent:
             return None
         return seq_id
 
-    def _set_last_seq_id(
-        self, value: Any, source: str = "seq_id", allow_reset: bool = False
-    ) -> bool:
+    def _set_last_seq_id(self, value: Any, source: str = "seq_id") -> bool:
         seq_id = self._coerce_seq_id(value, source)
         if seq_id is None:
             return False
-        previous = self.lastSeqID
-        if previous is not None and seq_id < previous and not allow_reset:
-            _safe_print(f"[{datetime.datetime.now()}] Bỏ qua {source} cũ.")
-            return False
-        self.lastSeqID = seq_id
-        return True
+        with self._sequence_lock:
+            if self.lastSeqID is None or seq_id >= self.lastSeqID:
+                self._sequence_generation += 1
+                self.lastSeqID = seq_id
+                return True
+        _safe_print(f"[{datetime.datetime.now()}] Bỏ qua {source} cũ.")
+        return False
 
-    def _apply_thread_data(self, result: dict[str, Any], previous: int | None) -> None:
-        self.fbt = result
-        if not self._set_last_seq_id(
-            result.get("last_seq_id"), "GraphQL sync_sequence_id", allow_reset=True
-        ):
-            self.lastSeqID = previous
+    def _begin_sequence_lookup(self) -> int | None:
+        with self._sequence_lock:
+            # The MQTT worker owns the refresh until it snapshots the outcome.
+            if self._queue_lookup_thread is None:
+                self._sequence_generation += 1
+            elif self._queue_lookup_thread != threading.get_ident():
+                return None
+            return self._sequence_generation
+
+    def _apply_thread_data(self, generation: int, result: dict[str, Any]) -> int | None:
+        seq_id = self._coerce_seq_id(
+            result.get("last_seq_id"), "GraphQL sync_sequence_id"
+        )
+        if seq_id is None:
+            raise ValueError("sync_sequence_id không hợp lệ.")
+        with self._sequence_lock:
+            if generation == self._sequence_generation:
+                self.lastSeqID = seq_id
+                self.fbt = result
+                self._sequence_error = None
+            return self.lastSeqID
+
+    def _sequence_failed(self, generation: int, error: Exception) -> int | None:
+        reason = classify_connection_error(error)
+        with self._sequence_lock:
+            if generation != self._sequence_generation:
+                return self.lastSeqID
+            self._sequence_error = reason
+            seq_id = self.lastSeqID
+        _safe_print(
+            f"[{datetime.datetime.now()}] Không thể làm mới last_seq_id ({reason})."
+        )
+        return seq_id
 
     def get_last_seq_id_blocking(self) -> int | None:
-        previous = self.lastSeqID
-        self._sequence_error = None
+        generation = self._begin_sequence_lookup()
+        if generation is None:
+            return self.lastSeqID
         try:
-            self._apply_thread_data(
-                _all_thread_data.func_blocking(self.dataFB), previous
-            )
-        except Exception as error:  # lỗi mạng cần giữ sequence cũ để phục hồi
-            self.lastSeqID = previous
-            self._sequence_error = classify_connection_error(error)
-            _safe_print(
-                f"[{datetime.datetime.now()}] Không thể làm mới last_seq_id "
-                f"({self._sequence_error})."
-            )
-        return self.lastSeqID
+            result = _all_thread_data.func_blocking(self.dataFB)
+            return self._apply_thread_data(generation, result)
+        except Exception as error:
+            return self._sequence_failed(generation, error)
 
     async def get_last_seq_id(self) -> int | None:
-        previous = self.lastSeqID
-        self._sequence_error = None
+        generation = self._begin_sequence_lookup()
+        if generation is None:
+            return self.lastSeqID
         try:
             result = await _all_thread_data.func(self.dataFB)
-            self._apply_thread_data(result, previous)
-        except Exception as error:  # lỗi mạng cần giữ sequence cũ để phục hồi
-            self.lastSeqID = previous
-            self._sequence_error = classify_connection_error(error)
-            _safe_print(
-                f"[{datetime.datetime.now()}] Không thể làm mới last_seq_id "
-                f"({self._sequence_error})."
-            )
-        return self.lastSeqID
+            return self._apply_thread_data(generation, result)
+        except Exception as error:
+            return self._sequence_failed(generation, error)
+
+    def _mark_fatal(self, reason: str) -> None:
+        if self._fatal_reason is not None:
+            return
+        self._fatal_reason = reason
+        if reason == "auth_required":
+            transport = self._active_transport()
+            if transport is not None:
+                transport._require_auth()
+        self._connection_tracker.update(
+            "auth_required" if reason == "auth_required" else "fatal", reason
+        )
 
     def _publish_pending_queue(self, client: mqtt.Client) -> bool:
-        if self.syncToken is None or self.lastSeqID is None:
-            if self.syncToken is not None:
-                self.syncToken = None
-            self.get_last_seq_id_blocking()
-        if self._sequence_error is not None and self._sequence_error != "network":
-            self._fatal_reason = self._sequence_error
-            self._reconnect_requested.set()
-            client.disconnect()
+        if self._stop_event.is_set() or self._fatal_reason is not None:
             return False
-        if self.lastSeqID is None:
-            reason = self._sequence_error or "unknown"
-            if reason != "network":
-                self._fatal_reason = reason
-            self._reconnect_requested.set()
-            client.disconnect()
-            return False
+        with self._sequence_lock:
+            sync_token, seq_id = self.syncToken, self.lastSeqID
+            if sync_token is None or seq_id is None:
+                if self._queue_lookup_thread is not None:
+                    return False
+                self._queue_lookup_thread = threading.get_ident()
+                self._sequence_generation += 1
+                self._sequence_error = None
+                self.syncToken = sync_token = None
+        if sync_token is None:
+            try:
+                self.get_last_seq_id_blocking()
+            finally:
+                with self._sequence_lock:
+                    seq_id, error = self.lastSeqID, self._sequence_error
+                    self._queue_lookup_thread = None
+            if seq_id is None or error not in (None, "network"):
+                reason = error or "unknown"
+                if reason != "network":
+                    self._mark_fatal(reason)
+                self._reconnect_requested.set()
+                client.disconnect()
+                return False
 
         queue: dict[str, Any] = {
             "sync_api_version": 10,
@@ -340,14 +528,17 @@ class listeningEvent:
             "entity_fbid": self.dataFB["FacebookID"],
             "orca_version": "1.2.0",
         }
-        if self.syncToken is None:
+        if sync_token is None:
             topic = "/messenger_sync_create_queue"
-            queue["initial_titan_sequence_id"] = self.lastSeqID
+            queue["initial_titan_sequence_id"] = seq_id
             queue["device_params"] = None
         else:
             topic = "/messenger_sync_get_diffs"
-            queue["last_seq_id"] = self.lastSeqID
-            queue["sync_token"] = self.syncToken
+            queue["last_seq_id"] = seq_id
+            queue["sync_token"] = sync_token
+        # A disconnect or terminal error can race the blocking sequence request.
+        if self._stop_event.is_set() or self._fatal_reason is not None:
+            return False
         result = client.publish(topic, json_minimal(queue), qos=1, retain=False)
         status = getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS)
         if isinstance(status, int) and status != mqtt.MQTT_ERR_SUCCESS:
@@ -371,14 +562,7 @@ class listeningEvent:
                 else "network" if rc == 3 else "protocol"
             )
             if reason != "network":
-                self._fatal_reason = reason
-                if reason == "auth_required":
-                    transport = self._active_transport()
-                    if transport is not None:
-                        transport._require_auth()
-                self._connection_tracker.update(
-                    "auth_required" if reason == "auth_required" else "fatal", reason
-                )
+                self._mark_fatal(reason)
             else:
                 self._connection_tracker.update("reconnecting", reason)
             self._reconnect_requested.set()
@@ -432,10 +616,8 @@ class listeningEvent:
         if is_overflow and self.retry_count < self.max_retries:
             self.retry_count += 1
             self.syncToken = None
-            self.get_last_seq_id_blocking()
-            if self.lastSeqID is not None:
-                self._publish_pending_queue(client)
-                return
+            self._publish_pending_queue(client)
+            return
 
         reason = (
             "network"
@@ -443,14 +625,7 @@ class listeningEvent:
             else classify_connection_error(RuntimeError(str(error)))
         )
         if reason != "network":
-            self._fatal_reason = reason
-            if reason == "auth_required":
-                transport = self._active_transport()
-                if transport is not None:
-                    transport._require_auth()
-            self._connection_tracker.update(
-                "auth_required" if reason == "auth_required" else "fatal", reason
-            )
+            self._mark_fatal(reason)
         _safe_print(f"MQTT queue thất bại ({reason}); chi tiết đã được ẩn.")
         self.retry_count = 0
         self._reconnect_requested.set()
@@ -464,7 +639,7 @@ class listeningEvent:
 
     def _build_client(self) -> mqtt.Client:
         session_id = generate_session_id()
-        user = {
+        user: dict[str, object] = {
             "u": self.dataFB["FacebookID"],
             "s": session_id,
             "chat_on": json_minimal(True),
@@ -531,16 +706,22 @@ class listeningEvent:
         cancelled: threading.Event | None = None,
         claimed: threading.Event | None = None,
     ) -> None:
-        if not self._run_lock.acquire(blocking=False):
-            raise RuntimeError("MQTT listener is already running")
-        if claimed is not None:
-            claimed.set()
+        with self._receive_lock:
+            if cancelled is not None:
+                self._pending_starts.discard(cancelled)
+                if cancelled.is_set():
+                    return
+            if not self._run_lock.acquire(blocking=False):
+                raise RuntimeError("MQTT listener is already running")
+            if claimed is not None:
+                claimed.set()
+            self._stop_event.clear()
         attempts = 0
         try:
-            if cancelled is not None and cancelled.is_set():
-                return
-            self._stop_event.clear()
             self._fatal_reason = None
+            with self._sequence_lock:
+                self._sequence_generation += 1
+                self._sequence_error = None
             if cancelled is not None and cancelled.is_set():
                 self._stop_event.set()
                 return
@@ -582,10 +763,7 @@ class listeningEvent:
                 if self._stop_event.is_set():
                     break
                 if reason != "network":
-                    self._connection_tracker.update(
-                        "auth_required" if reason == "auth_required" else "fatal",
-                        reason,
-                    )
+                    self._mark_fatal(reason)
                     raise ConnectionFailure(reason) from None
                 if (
                     self._connected_since is not None
@@ -609,37 +787,56 @@ class listeningEvent:
                 if self._stop_event.wait(delay):
                     break
         finally:
+            self._stop_receiving()
             if self.connection_state not in {"fatal", "auth_required"}:
                 self._connection_tracker.update("stopped", "stopped")
-            self._run_lock.release()
+            with self._receive_lock:
+                if claimed is not None:
+                    claimed.clear()
+                self._run_lock.release()
 
     async def connect_mqtt(self) -> None:
         """Run MQTT off-loop and reap its worker when the coroutine is cancelled."""
         cancelled = threading.Event()
         claimed = threading.Event()
+        with self._receive_lock:
+            self._pending_starts.add(cancelled)
         worker = asyncio.create_task(
             asyncio.to_thread(self._run_listener, cancelled, claimed)
         )
         try:
             await asyncio.shield(worker)
         except asyncio.CancelledError:
-            cancelled.set()
-            await finish_listener_worker(
-                worker, self.disconnect_blocking if claimed.is_set() else None
-            )
+            with self._receive_lock:
+                cancelled.set()
+                queued = cancelled in self._pending_starts
+                self._pending_starts.discard(cancelled)
+                owns_run = claimed.is_set()
+            stop = partial(self._disconnect_client, claimed) if owns_run else None
+            if queued and not owns_run:
+                # A queued start cannot claim the listener after cancellation.
+                # It may be behind a long-lived owner in the same executor.
+                worker.cancel()
+                self._stop_receiving(only_if_idle=True)
+            await finish_listener_worker(worker, stop)
             raise
+        finally:
+            with self._receive_lock:
+                self._pending_starts.discard(cancelled)
 
-    def disconnect_blocking(self) -> None:
-        self._stop_event.set()
-        with self._client_lock:
-            client = self.mqtt
+    def _disconnect_client(self, owner: threading.Event | None = None) -> None:
+        client = self._stop_receiving(owner=owner)
         if client is not None:
             try:
                 client.disconnect()
             except (OSError, ValueError):
                 _safe_print("MQTT disconnect failed (details hidden).")
+
+    def disconnect_blocking(self) -> None:
+        self._disconnect_client()
         if self.connection_state not in {"fatal", "auth_required"}:
             self._connection_tracker.update("stopped", "stopped")
 
     async def disconnect(self) -> None:
-        await asyncio.to_thread(self.disconnect_blocking)
+        # The MQTT loop may already occupy the only default executor worker.
+        await run_listener_worker(self.disconnect_blocking)

@@ -12,7 +12,7 @@
 | Module | Function | GraphQL Mutation / Endpoint |
 |---|---|---|
 | `_reactionPost.py` | Add or remove a reaction on a Facebook post | `CometUFIFeedbackReactMutation` |
-| `_createPost.py` | Create a new timeline post | `ComposerStoryCreateMutation` |
+| `_createPost.py` | Request a public timeline post | `ComposerStoryCreateMutation` |
 | `_archivePost.py` | Archive a personal timeline post | `useCometArchivePostMutation` |
 | `_deletePost.py` | Delete a post (move to trash) | `useCometTrashPostMutation` |
 | `_changeBio.py` | Update profile bio | `ProfileCometSetBioMutation` |
@@ -102,10 +102,13 @@ if __name__ == "__main__":
 
 ### Create, Archive & Delete Posts
 
+> **Only use `_createPost.func` for content you can share publicly.** The function
+> offers no other audience setting. Check who can see the post on Facebook.
+
 ```python
 from fbchat_v2._features._facebook import _createPost, _archivePost, _deletePost
 
-# Publish a new post
+# Requests a public audience (base_state=EVERYONE).
 post = await _createPost.func(dataFB, "Hello from fbchat-v2!")
 
 # Archive a post
@@ -128,8 +131,8 @@ blocked = await _blocking.func(dataFB, idUser="100012345678", choiceInteract="bl
 unblocked = await _blocking.func(dataFB, idUser="100012345678", choiceInteract="unblock")
 
 # Fetch profile info
-user_info = await _get_user_info.func(dataFB, idUser="100012345678")
+user_info = await _get_user_info.func(dataFB, userID="100012345678")
 
 # Search users
-search_res = await _search.func(dataFB, searchKeyword="John Doe")
+search_res = await _search.func(dataFB, keywordSearch="John Doe")
 ```

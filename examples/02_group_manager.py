@@ -59,13 +59,21 @@ async def find_members(
     )
     if not isinstance(exported, list):
         return "Không tìm thấy nhóm trong danh sách đã tải (tối đa 50 cuộc trò chuyện)."
+    search = query.strip().casefold()
     matches = []
     for entry in exported:
         for user_id, member in json.loads(entry).items():
-            name = str(member.get("nameFB") or "")
-            if query.casefold() in name.casefold():
-                matches.append(f"{name}: {user_id}")
-    return "\n".join(matches[:20]) or "Không có thành viên khớp tên."
+            name = member.get("nameFB")
+            if not isinstance(name, str) or not name.strip():
+                if search:
+                    continue
+                name = "Chưa có tên"
+            elif search not in name.casefold():
+                continue
+            matches.append(f"{name}: {user_id}")
+            if len(matches) == 20:
+                return "\n".join(matches)
+    return "\n".join(matches) or "Không có thành viên khớp tên."
 
 
 class GroupManager:

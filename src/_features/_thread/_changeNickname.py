@@ -23,7 +23,12 @@ from typing import Any
 
 import httpx
 
-from _core._utils import formatResults, formAll, post_form_json_async
+from _core._utils import (
+    formatResults,
+    formAll,
+    messaging_failure,
+    post_form_json_async,
+)
 
 _URL = "https://www.facebook.com/messaging/save_thread_nickname/?source=thread_settings&dpr=1"
 
@@ -46,14 +51,17 @@ def _build_form(
 
 
 def _parse_result(payload: dict[str, Any]) -> dict[str, str]:
-    error = payload.get("error")
+    failure = messaging_failure(payload)
+    if failure is None:
+        return formatResults("success", "Thay đổi biệt danh thành công.")
+
+    error = failure.get("error")
     if error == 1545014:
         return formatResults("error", "Người dùng không tồn tại trong cuộc trò chuyện.")
     if error == 1357031:
         return formatResults("error", "Cuộc trò chuyện không tồn tại.")
-    if error:
-        return formatResults("error", f"Facebook từ chối đổi biệt danh: {error}.")
-    return formatResults("success", "Thay đổi biệt danh thành công.")
+    detail = f": {error}" if isinstance(error, (str, int)) and error else ""
+    return formatResults("error", f"Facebook từ chối đổi biệt danh{detail}.")
 
 
 async def func(

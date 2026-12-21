@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 import main as sample_main
+from _messaging._bridge_errors import BridgeError
 
 
 class _FakeListener:
@@ -89,8 +91,15 @@ async def test_stop_failure_does_not_replace_startup_error(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"messageId": "reply-1"},
+        {"messageId": "reply-1", "deliveryStatus": "acknowledged"},
+    ],
+)
 async def test_regular_reply_uses_shared_redacted_result_logging(
-    monkeypatch, mock_dataFB
+    monkeypatch, mock_dataFB, result
 ) -> None:
     bot = _make_bot(monkeypatch, mock_dataFB)
     calls = []
@@ -99,7 +108,7 @@ async def test_regular_reply_uses_shared_redacted_result_logging(
     class Listener:
         async def send_message(self, thread_id, content, *, reply_to_id):
             calls.append((thread_id, content, reply_to_id))
-            return {"messageId": "reply-1"}
+            return result
 
     bot.listener = Listener()
     monkeypatch.setattr(sample_main, "log", lambda tag, text: logs.append(text))
@@ -107,6 +116,54 @@ async def test_regular_reply_uses_shared_redacted_result_logging(
     assert calls == [(42, "PRIVATE_REPLY", "incoming-1")]
     assert logs == ["regular gửi thành công: <redacted length=13>"]
     assert bot._last_bot_message == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message_id", ["", "PRIVATE_ID"])
+async def test_regular_unknown_delivery_never_retries_or_logs_content(
+    monkeypatch: pytest.MonkeyPatch, mock_dataFB: dict[str, Any], message_id: str
+) -> None:
+    bot = _make_bot(monkeypatch, mock_dataFB, log_message_content=True)
+    listener = AsyncMock()
+    listener.send_message.return_value = {
+        "messageId": message_id,
+        "deliveryStatus": "unknown",
+    }
+    bot.listener = listener
+    logs: list[str] = []
+    monkeypatch.setattr(sample_main, "log", lambda tag, text: logs.append(text))
+
+    await bot._reply({"replyToID": "42", "messageID": "incoming-1"}, "PRIVATE_REPLY")
+
+    listener.send_message.assert_awaited_once_with(
+        42, "PRIVATE_REPLY", reply_to_id="incoming-1"
+    )
+    assert len(logs) == 1
+    assert "regular delivery UNKNOWN" in logs[0]
+    assert "không tự gửi lại" in logs[0]
+    assert "PRIVATE" not in logs[0]
+    assert "incoming-1" not in logs[0]
+    assert bot._last_bot_message == {}
+
+
+@pytest.mark.asyncio
+async def test_regular_rpc_rejection_is_reported_once_as_an_error(
+    monkeypatch: pytest.MonkeyPatch, mock_dataFB: dict[str, Any]
+) -> None:
+    bot = _make_bot(monkeypatch, mock_dataFB)
+    listener = AsyncMock()
+    listener.send_message.side_effect = BridgeError("PRIVATE_RPC_DETAIL")
+    bot.listener = listener
+    logs: list[tuple[str, str]] = []
+    monkeypatch.setattr(sample_main, "log", lambda tag, text: logs.append((tag, text)))
+
+    await bot._dispatch(
+        {"messageID": "incoming-1", "userID": "21", "replyToID": "42", "body": "/ping"}
+    )
+
+    listener.send_message.assert_awaited_once()
+    assert [tag for tag, _ in logs] == ["recv", "err"]
+    assert all("PRIVATE_RPC_DETAIL" not in text for _, text in logs)
 
 
 def _make_bot(
@@ -153,6 +210,7 @@ async def test_e2ee_ping_flows_from_listener_event_to_reply(
     assert content == "🏓 pong!"
     assert reply_to_id == "mid.incoming"
     assert sender_jid == "2000:1@msgr"
+    assert bot._last_bot_message == {"2000@msgr": ("2000@msgr", "mid.reply")}
 
 
 def test_auxiliary_event_storm_cannot_evict_message(

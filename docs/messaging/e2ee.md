@@ -52,9 +52,19 @@ Thứ tự:
 1. `binary_path=` trên constructor.
 2. `FBCHAT_E2EE_BIN`.
 3. `build/fbchat-bridge-e2ee.exe` trên Windows hoặc không đuôi trên Unix.
-4. Auto-download GitHub Release nếu path mặc định chưa có.
+4. Cache cùng phiên bản. Để sử dụng cache hoặc tự tải từ GitHub Release,
+   thư viện cần SHA-256 tin cậy từ package hoặc `FBCHAT_E2EE_SHA256`.
 
 Nếu bạn chỉ định đường dẫn nhưng file không tồn tại, wrapper báo `FileNotFoundError`, không tự tải binary khác.
+
+Khi có `FBCHAT_E2EE_SHA256`, thư viện đối chiếu binary với giá trị này
+trước mỗi lần khởi động, kể cả khi watchdog thay tiến trình. Nếu cache
+sai SHA-256, file cũ chỉ được thay sau khi bản tải về vượt qua kiểm tra.
+
+Với sender độc lập, dùng `async with E2EESendAPI(dataFB=data_fb) as sender`
+hoặc `await sender.aconnect()`. Khi vào context, sender kiểm tra phiên bản,
+tính năng của bridge và trạng thái của từng kênh được yêu cầu. Hủy trong
+lúc bắt tay sẽ đóng bridge của lượt đó rồi đợi worker thoát.
 
 ### Callback và event loop
 
@@ -169,6 +179,25 @@ result = await listener.send_message(
 )
 ```
 
+Với tin thường (văn bản, ảnh, tệp) và văn bản E2EE, kiểm tra
+`result["deliveryStatus"]` trước khi dùng `messageId`.
+
+- `acknowledged` xác nhận bridge đã nhận ACK. Với tin thường, ACK phải khớp
+  OTID và có ID từ máy chủ. Khi máy chủ từ chối rõ ràng, lệnh báo lỗi.
+- `unknown` cho biết chưa thể xác nhận. E2EE vẫn có thể kèm ID do máy khách
+  tạo. Không tự gửi lại vì người nhận có thể đã nhận tin.
+
+Với RPC gửi văn bản E2EE mặc định 60 giây của listener, bridge dành tối đa
+50 giây cho hàng đợi, chuẩn bị, gửi và chờ ACK. Hết hạn trước khi gửi sẽ
+báo lỗi. Khi đã gửi mà ACK đến quá muộn, bridge trả `unknown`. Thời gian
+chờ khóa hoặc kết nối lại của thư viện bên dưới có thể làm lệnh kéo dài.
+
+Listener theo dõi riêng kênh thường và E2EE. Sau khi kênh thường phục hồi,
+bot có thể sẵn sàng mà không cần thêm sự kiện kết nối E2EE nếu kênh này vẫn
+hoạt động. Với tin thường, sự kiện tạm có `isStandaloneUpsert=true`. Bản
+chính thức đầu tiên cùng ID có thể bổ sung nội dung thật. Listener bỏ qua
+các bản phát lại cùng ID trong cửa sổ chống trùng.
+
 ### `BridgeActions`
 
 ```python
@@ -217,7 +246,17 @@ Bytes được chuyển sang base64 khi gửi qua JSON-RPC. Không đọc file l
 
 ### `_send_e2ee.api`
 
-`_send_e2ee.api` là sender blocking được giữ để tương thích, có thể chạy riêng hoặc dùng lại bridge. Ứng dụng asyncio mới nên dùng `await listener.send_e2ee_message(...)` và `BridgeActions`. Nếu cần sender chạy riêng, tách lời gọi blocking khỏi event loop.
+Dùng `E2EESendAPI` với bridge của listener hoặc kết nối riêng. Khi nhiều lệnh
+`asend()`, `asend_to_user()` hay `areply()` chạy cùng lúc trên bản nguồn `2.4.2`,
+mỗi lệnh giữ riêng đích gửi, nội dung và thông tin trả lời. Đọc kết quả trả về
+của từng lệnh vì `sender.results` là trường dùng chung để gỡ lỗi.
+
+```python
+from fbchat_v2 import E2EESendAPI
+
+sender = E2EESendAPI(listener=listener)
+result = await sender.asend("100012345678", "Xin chào")
+```
 
 
 ## Tự nối lại
@@ -279,6 +318,10 @@ Có thể thay callback bằng `listener.set_connection_state_callback(fn)`.
 - `auth_required`: cần cập nhật cookie hoặc xử lý checkpoint; không retry cùng credential.
 - `fatal`: lỗi protocol/config, hết retry budget hoặc không thể phục hồi an toàn.
 - `stopped`: đã yêu cầu dừng.
+
+Khi khởi tạo hoặc phục hồi bridge, `permanent=true` hoặc `retryable=false`
+đều ngăn lần thử tiếp theo, kể cả khi mã lỗi thường chỉ sự cố mạng. Watchdog
+dừng và giữ lý do cụ thể nếu xác định được, chẳng hạn `auth_required`.
 
 Lỗi chưa phân loại được dừng với `fatal/unknown`, không retry vô hạn. Ví dụ,
 Paho không giữ HTTP status khi WebSocket upgrade bị từ chối; thư viện không

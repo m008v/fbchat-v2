@@ -12,7 +12,7 @@
 | Module | Chức năng | GraphQL Mutation / Endpoint |
 |---|---|---|
 | `_reactionPost.py` | Thả hoặc gỡ cảm xúc trên bài viết | `CometUFIFeedbackReactMutation` |
-| `_createPost.py` | Đăng bài viết mới lên Timeline | `ComposerStoryCreateMutation` |
+| `_createPost.py` | Yêu cầu đăng bài công khai trên dòng thời gian | `ComposerStoryCreateMutation` |
 | `_archivePost.py` | Lưu trữ bài viết cá nhân | `useCometArchivePostMutation` |
 | `_deletePost.py` | Xóa bài viết (chuyển vào thùng rác) | `useCometTrashPostMutation` |
 | `_changeBio.py` | Cập nhật tiểu sử (bio) trang cá nhân | `ProfileCometSetBioMutation` |
@@ -102,10 +102,13 @@ if __name__ == "__main__":
 
 ### Đăng, Lưu trữ & Xóa bài viết
 
+> **Chỉ dùng `_createPost.func` với nội dung có thể công khai.** Hàm chưa cho
+> chọn đối tượng khác. Hãy kiểm tra trên Facebook xem ai thực sự xem được bài.
+
 ```python
 from fbchat_v2._features._facebook import _createPost, _archivePost, _deletePost
 
-# Đăng bài viết mới
+# Yêu cầu đăng công khai (base_state=EVERYONE).
 post = await _createPost.func(dataFB, "Chào ngày mới từ fbchat-v2!")
 
 # Lưu trữ bài viết vào kho
@@ -128,8 +131,8 @@ blocked = await _blocking.func(dataFB, idUser="100012345678", choiceInteract="bl
 unblocked = await _blocking.func(dataFB, idUser="100012345678", choiceInteract="unblock")
 
 # Lấy thông tin profile
-user_info = await _get_user_info.func(dataFB, idUser="100012345678")
+user_info = await _get_user_info.func(dataFB, userID="100012345678")
 
 # Tìm kiếm người dùng
-search_res = await _search.func(dataFB, searchKeyword="Nguyễn Văn A")
+search_res = await _search.func(dataFB, keywordSearch="Nguyễn Văn A")
 ```

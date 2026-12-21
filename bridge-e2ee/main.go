@@ -64,7 +64,7 @@ const maxRPCRequestBytes = 150 * 1024 * 1024
 
 // bridgeVersion is intentionally overridable with -ldflags
 // "-X main.bridgeVersion=<version>" for release builds.
-var bridgeVersion = "2.4.1"
+var bridgeVersion = "2.4.2"
 
 var bridgeCapabilities = []string{
 	"newClient",
@@ -281,6 +281,7 @@ func handle(req *request) {
 			Text             string `json:"text"`
 			ReplyToID        string `json:"replyToId,omitempty"`
 			ReplyToSenderJID string `json:"replyToSenderJid,omitempty"`
+			DeadlineUnixMs   *int64 `json:"deadlineUnixMs,omitempty"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			fail(req.ID, err)
@@ -292,6 +293,7 @@ func handle(req *request) {
 			E2EEChatJID:          p.ChatJID,
 			E2EEReplyToID:        p.ReplyToID,
 			E2EEReplyToSenderJID: p.ReplyToSenderJID,
+			DeadlineUnixMs:       p.DeadlineUnixMs,
 		})
 		if err != nil {
 			fail(req.ID, err)

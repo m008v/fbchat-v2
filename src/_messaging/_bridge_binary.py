@@ -12,6 +12,7 @@ import stat
 import sys
 import sysconfig
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -44,6 +45,16 @@ _SOURCE_BRIDGE_EMBED_PATTERNS = (
     "meta/pkg/messagix/bloks/debug_captcha.ogg",
 )
 _BRIDGE_RELEASE_REPOSITORY = "m008v/fbchat-v2"
+
+
+class BridgeBinaryError(RuntimeError):
+    """Lỗi cục bộ khi kiểm tra bridge, không thử lại như lỗi mạng."""
+
+    failure_code = "config_invalid"
+
+
+class BridgeChecksumMismatch(BridgeBinaryError):
+    """Đã đọc được binary và SHA-256 tin cậy nhưng chúng không khớp."""
 
 
 def _ns_or_self(_ns: Any) -> Any:
@@ -190,7 +201,7 @@ def normalize_bridge_digest(value: str) -> str:
     """Chuẩn hóa chuỗi SHA-256 64 ký tự hex cho binary bridge."""
     expected_sha256 = value.strip().lower().removeprefix("sha256:")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
-        raise RuntimeError(
+        raise BridgeBinaryError(
             "Thiếu checksum SHA-256 tin cậy cho bridge. Hãy tự build, đặt "
             "FBCHAT_E2EE_BIN hoặc cung cấp FBCHAT_E2EE_SHA256 từ nguồn độc lập."
         )
@@ -253,10 +264,10 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: file_handle.read(64 * 1024), b""):
             total += len(chunk)
             if total > _MAX_BRIDGE_SIZE:
-                raise RuntimeError("Bridge vượt quá giới hạn 200 MiB.")
+                raise BridgeBinaryError("Bridge vượt quá giới hạn 200 MiB.")
             digest.update(chunk)
     if total == 0:
-        raise RuntimeError("Bridge rỗng.")
+        raise BridgeBinaryError("Bridge rỗng.")
     return digest.hexdigest()
 
 
@@ -287,24 +298,94 @@ def platform_bridge_asset() -> tuple[str, str]:
     return asset_name, goos
 
 
+def _configured_digest(ns: Any) -> str | None:
+    configured = os.environ.get("FBCHAT_E2EE_SHA256")
+    if not configured:
+        return None
+    return _call_plain(
+        ns, "_normalize_bridge_digest", normalize_bridge_digest, configured
+    )
+
+
+def _managed_digest(ns: Any) -> str:
+    bname, _ = _call_plain(ns, "_platform_bridge_asset", platform_bridge_asset)
+    _, digest = _call_ns(
+        ns, "_release_version_and_digest", release_version_and_digest, bname
+    )
+    return digest
+
+
+def _check_digest(path: Path, expected_sha256: str, ns: Any) -> None:
+    actual_sha256 = _call_plain(ns, "_sha256_file", sha256_file, path)
+    if not hmac.compare_digest(actual_sha256, expected_sha256):
+        raise BridgeChecksumMismatch(
+            "Checksum SHA-256 của bridge không khớp checksum tin cậy."
+        )
+
+
 def verify_bridge_checksum(
     path: Path, *, explicit_binary: bool = False, _ns: Any = None
 ) -> None:
     """Đối chiếu SHA-256 file binary với checksum tin cậy."""
     ns = _ns_or_self(_ns)
-    configured = os.environ.get("FBCHAT_E2EE_SHA256") if explicit_binary else None
-    if configured:
-        expected_sha256 = _call_plain(
-            ns, "_normalize_bridge_digest", normalize_bridge_digest, configured
+    configured = _configured_digest(ns) if explicit_binary else None
+    _check_digest(path, configured or _managed_digest(ns), ns)
+
+
+def _is_managed_cache(path: Path, ns: Any) -> bool:
+    cache = _call_ns(ns, "_bridge_cache_path", bridge_cache_path).absolute()
+    if path == cache:
+        return True
+    try:
+        return path.samefile(cache)
+    except FileNotFoundError:
+        return False
+
+
+def bridge_launch_verifier(
+    path: Path, *, source: str | None = None, _ns: Any = None
+) -> Callable[[], None]:
+    """Giữ nguồn và pin ban đầu, đọc lại đúng file trước mỗi lần chạy."""
+    ns = _ns_or_self(_ns)
+    path = path.absolute()
+    if source is None:
+        candidate, origin = _call_ns(
+            ns, "_bridge_binary_for_use", bridge_binary_for_use
         )
-    else:
-        bname, _ = _call_plain(ns, "_platform_bridge_asset", platform_bridge_asset)
-        _, expected_sha256 = _call_ns(
-            ns, "_release_version_and_digest", release_version_and_digest, bname
-        )
-    actual_sha256 = _call_plain(ns, "_sha256_file", sha256_file, path)
-    if not hmac.compare_digest(actual_sha256, expected_sha256):
-        raise RuntimeError("Checksum SHA-256 của bridge không khớp checksum tin cậy.")
+        source = origin if path == candidate.absolute() else "override"
+    expected = _managed_digest(ns) if source == "cache" else _configured_digest(ns)
+
+    def verify() -> None:
+        nonlocal expected
+        try:
+            if source == "source" and _call_ns(
+                ns, "_source_bridge_is_stale", source_bridge_is_stale, path
+            ):
+                raise BridgeBinaryError(
+                    f"Bridge E2EE tại {path} cũ hơn mã nguồn. Dừng bot và build lại: "
+                    f"cd bridge-e2ee && go build -trimpath -o ../build/{path.name} ."
+                )
+            current = _configured_digest(ns)
+            if current and expected and current != expected:
+                raise BridgeBinaryError(
+                    "Cấu hình SHA-256 đã đổi. Hãy khởi động lại bot."
+                )
+            # Đường dẫn tự chọn có thể trỏ vào cache qua symlink hoặc hard link.
+            # Khi đã có pin, giữ nó cho cả những lần khởi động sau.
+            if expected is None:
+                expected = current
+                if expected is None and _is_managed_cache(path, ns):
+                    expected = _managed_digest(ns)
+            if expected is not None:
+                _check_digest(path, expected, ns)
+        except (FileNotFoundError, PermissionError):
+            raise
+        except OSError as error:
+            raise BridgeBinaryError(
+                "Không đọc được binary hoặc mã nguồn bridge."
+            ) from error
+
+    return verify
 
 
 def verify_managed_binary(path: Path, *, _ns: Any = None) -> None:
@@ -529,43 +610,40 @@ def resolve_binary(*, _ns: Any = None) -> Path:
     """Tìm binary bridge hợp lệ; xác minh checksum/freshness hoặc tự tải bản tin cậy."""
     ns = _ns_or_self(_ns)
     candidate, source = _call_ns(ns, "_bridge_binary_for_use", bridge_binary_for_use)
-    if (
-        candidate.exists()
-        and source == "source"
-        and _call_ns(ns, "_source_bridge_is_stale", source_bridge_is_stale, candidate)
-    ):
-        raise RuntimeError(
-            f"Bridge E2EE tại {candidate} cũ hơn mã nguồn. Dừng bot và build lại: "
-            f"cd bridge-e2ee && go build -trimpath -o ../build/{candidate.name} ."
-        )
-    if candidate.exists() and source == "cache":
+    candidate = candidate.absolute()
+    if source != "cache":
+        if not candidate.is_file():
+            hint = " (do FBCHAT_E2EE_BIN chỉ định)" if source == "override" else ""
+            raise FileNotFoundError(
+                f"Không tìm thấy bridge binary tại {candidate}{hint}."
+            )
+        verify = bridge_launch_verifier(candidate, source=source, _ns=ns)
+        verify()
+        return candidate
+
+    logger = logging.getLogger("fbchat")
+    try:
+        candidate.stat()
+    except FileNotFoundError:
+        logger.info("Không tìm thấy bridge tại %s, tiến hành tải tự động...", candidate)
+    else:
         try:
             _call_ns(ns, "_verify_managed_binary", verify_managed_binary, candidate)
-        except Exception as error:
-            logging.getLogger("fbchat").warning(
-                "Bridge cache không hợp lệ, sẽ tải lại: %s", error
-            )
-            candidate.unlink()
-    if not candidate.exists():
-        if source == "override":
-            raise FileNotFoundError(
-                f"Không tìm thấy bridge binary tại {candidate} (do FBCHAT_E2EE_BIN chỉ định)."
-            )
-        logger = logging.getLogger("fbchat")
-        logger.info(f"Không tìm thấy bridge tại {candidate}, tiến hành tải tự động...")
-        try:
-            download_fn = getattr(ns, "_download_bridge", None)
-            if download_fn is not None:
-                download_fn(candidate)
-            else:
-                download_bridge(candidate, _ns=ns)
-        except Exception as e:
-            raise FileNotFoundError(
-                f"{e}\n"
-                f"Vui lòng tự build: cd fbchat-v2/bridge-e2ee && go build -o ../build/{candidate.name} .\n"
-                "Hoặc đặt FBCHAT_E2EE_BIN; source checkout chỉ tự tải khi có "
-                "FBCHAT_E2EE_SHA256 tin cậy."
-            ) from e
+        except BridgeChecksumMismatch:
+            logger.warning("SHA-256 của bridge cache không khớp, sẽ tải lại.")
+        else:
+            return candidate
+
+    # download_bridge chỉ thay file cũ sau khi xác minh xong file tạm.
+    try:
+        _call_ns(ns, "_download_bridge", download_bridge, candidate)
+    except Exception as error:
+        raise FileNotFoundError(
+            f"{error}\n"
+            f"Vui lòng tự build: cd fbchat-v2/bridge-e2ee && go build -o ../build/{candidate.name} .\n"
+            "Hoặc đặt FBCHAT_E2EE_BIN; source checkout chỉ tự tải khi có "
+            "FBCHAT_E2EE_SHA256 tin cậy."
+        ) from error
     return candidate
 
 
@@ -577,9 +655,12 @@ __all__ = [
     "_SOURCE_BRIDGE_EMBED_PATTERNS",
     "_SOURCE_BRIDGE_MODULE_FILES",
     "_TRUSTED_DOWNLOAD_HOSTS",
+    "BridgeBinaryError",
+    "BridgeChecksumMismatch",
     "binary_name",
     "bridge_binary_for_use",
     "bridge_cache_path",
+    "bridge_launch_verifier",
     "default_binary_path",
     "download_bridge",
     "expected_bridge_version",

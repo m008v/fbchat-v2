@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -59,6 +61,7 @@ type Client struct {
 	proxy       string
 	Platform    types.Platform
 
+	mediaTransport       *http.Transport
 	eventChan            chan *Event
 	eventMu              sync.RWMutex
 	eventsClosed         bool
@@ -146,6 +149,7 @@ func NewClient(cfg *ClientConfig) (*Client, error) {
 	logger := zerolog.New(newRedactingLogWriter(console)).With().Timestamp().Logger()
 
 	settings := exhttp.ClientSettings{}
+	var mediaTransport *http.Transport
 	if cfg.Proxy != "" {
 		parsed, err := url.Parse(cfg.Proxy)
 		if err != nil || parsed.Hostname() == "" ||
@@ -157,6 +161,16 @@ func NewClient(cfg *ClientConfig) (*Client, error) {
 		settings, err = settings.WithProxy(cfg.Proxy)
 		if err != nil {
 			return nil, errors.New("invalid account proxy configuration")
+		}
+		// Share only the validated proxy URL with the media downloader. Its
+		// connection pool must not inherit Messenger cookies or session headers.
+		mediaTransport = &http.Transport{
+			Proxy:               http.ProxyURL(parsed),
+			DialContext:         (&net.Dialer{Timeout: mediaDownloadTimeout}).DialContext,
+			ForceAttemptHTTP2:   true,
+			MaxIdleConns:        100,
+			IdleConnTimeout:     90 * time.Second,
+			TLSHandshakeTimeout: 10 * time.Second,
 		}
 	}
 
@@ -197,6 +211,7 @@ func NewClient(cfg *ClientConfig) (*Client, error) {
 		Logger:             logger,
 		Platform:           platform,
 		proxy:              cfg.Proxy,
+		mediaTransport:     mediaTransport,
 		eventChan:          make(chan *Event, 100),
 		ctx:                ctx,
 		cancel:             cancel,
@@ -427,6 +442,9 @@ func (c *Client) Disconnect() {
 		c.clearConnectionFailures()
 		if c.cancel != nil {
 			c.cancel()
+		}
+		if c.mediaTransport != nil {
+			c.mediaTransport.CloseIdleConnections()
 		}
 
 		// Mark the lifecycle closed without holding the state lock across calls

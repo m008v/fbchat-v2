@@ -1,7 +1,12 @@
 # Chạy các bot mẫu
 
-Chạy từ thư mục gốc repo với Python 3.10 trở lên. Các mẫu dùng cookie tài khoản
-Facebook cá nhân; chỉ thử trong nhóm/hội thoại mà những người tham gia đã đồng ý.
+Chạy từ thư mục gốc repo với Python 3.10 trở lên. Chỉ thử trong hội thoại
+mà những người tham gia đã đồng ý.
+
+Mẫu 01-03 dùng `FB_COOKIES` và gói cơ bản như bên dưới. Mẫu 04 và 05 đọc
+phiên mã hóa của CLI. Nếu chạy một trong hai mẫu này, bỏ qua bước đặt cookie
+và làm theo lệnh cài ở mục tương ứng. Mẫu 03-05 cần
+[Go bridge cùng phiên bản với mã nguồn](../README.md#5-build-bridge-e2ee-từ-source).
 
 ```powershell
 python -m pip install -e .
@@ -35,8 +40,10 @@ Mẫu [`02_group_manager.py`](02_group_manager.py) tiếp tục dùng cookie và
 bước trên. Gửi lệnh từ tài khoản có ID khớp `FB_ADMIN_ID`, khác tài khoản bot:
 
 - `/nick 100012345678 Biệt danh mới`: đổi biệt danh của thành viên đó.
-- `/members an`: tìm tên chứa "an", không phân biệt hoa thường. Để trống từ
-  tìm kiếm để xem tối đa 20 thành viên. Lệnh chỉ xem danh sách, không kick.
+- `/members an` tìm tên chứa "an", không phân biệt hoa thường. Bot trả tối đa
+  20 kết quả sau khi lọc. Khi dùng `/members` không kèm từ khóa, thành viên
+  thiếu tên hiển thị như `Chưa có tên: 007`. Bot chỉ tìm theo tên thật, không
+  tìm theo ID hay nhãn thay thế. Lệnh chỉ xem danh sách, không kick.
 - `/poll Đi ngày nào? | Thứ bảy | Chủ nhật`: mở poll có 2 đến 6 lựa chọn.
 - `/close`: đóng poll và trả kết quả cuối.
 
@@ -75,9 +82,22 @@ Device mặc định chỉ nằm trong RAM; process bridge mất thì mẫu khô
 
 ## 04: Webhook ký HMAC và Redis phân tán
 
+Mẫu 04 cần `webhook` cho HTTP và `encrypted-storage` cho phiên CLI. Chạy
+`fbchat login` từ thư mục gốc để tạo phiên `.state/session.enc` nếu chưa có.
+Nếu dùng Redis, thay lệnh cài bên dưới bằng
+`python -m pip install -e ".[webhook,encrypted-storage,redis-storage]"`
+rồi đặt `FB_REDIS_URL`. Để trống biến này khi không dùng Redis.
+
+Thay URL mẫu bằng endpoint HTTPS của dịch vụ được phép nhận nội dung tin nhắn.
+Khóa HMAC phải dài ít nhất 32 byte. Lệnh dưới sinh khóa mới từ 32 byte ngẫu
+nhiên. Lưu và dùng chung chuỗi 64 ký tự này ở bot, các worker và bên nhận.
+Khi khởi động lại, nạp lại khóa từ kho bí mật và bỏ qua lệnh sinh khóa.
+
 ```powershell
+python -m pip install -e ".[webhook,encrypted-storage]"
+fbchat login
 $env:FB_WEBHOOK_URL = "https://webhook.example.com/receive"
-$env:FB_WEBHOOK_SECRET = "chuoi-bi-mat-toi-thieu-32-ky-tu"
+$env:FB_WEBHOOK_SECRET = python -c "import secrets; print(secrets.token_hex(32))"
 # Tùy chọn: bật Redis để chia sẻ reply token và relay đa worker
 # $env:FB_REDIS_URL = "redis://127.0.0.1:6379/0"
 python examples/04_webhook_bot.py
@@ -89,12 +109,18 @@ và tự nối Redis nếu đặt `FB_REDIS_URL`.
 
 ## 05: Bot framework với `MessengerBot` và `BotRouter`
 
+Mẫu 05 cần `encrypted-storage`. Nếu đã đăng nhập ở mẫu 04 và phiên còn hiệu
+lực, dùng lại phiên đó và bỏ qua lệnh `fbchat login`. Chạy từ cùng thư mục
+để CLI và bot cùng đọc `.state/session.enc`.
+
 ```powershell
+python -m pip install -e ".[encrypted-storage]"
+fbchat login
 python examples/05_framework_bot.py
 ```
 
-Mẫu [`05_framework_bot.py`](05_framework_bot.py) dùng kho phiên của CLI (`fbchat login`)
-và minh họa `BotRouter`, middleware gắn quyền `FB_ADMIN_IDS`, lệnh `/ping` (alias `/p`),
+Mẫu [`05_framework_bot.py`](05_framework_bot.py) minh họa `BotRouter`,
+middleware gắn quyền `FB_ADMIN_IDS`, lệnh `/ping` (alias `/p`),
 `/echo`, `/status`, cùng handler cho ảnh đính kèm và reaction.
 
 ## Dừng và phạm vi sử dụng

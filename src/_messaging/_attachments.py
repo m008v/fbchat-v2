@@ -107,6 +107,15 @@ def _build_request(
     if missing:
         raise FileNotFoundError(f"Không tìm thấy tệp upload: {', '.join(missing)}")
 
+    # Caller có thể dùng thẳng setCookies từ đăng nhập, bỏ qua dataGetHome.
+    cookie = dataFB["cookieFacebook"]
+    if (
+        not isinstance(cookie, str)
+        or not cookie.isascii()
+        or any(char in cookie for char in "\r\n\x00")
+    ):
+        raise ValueError("Cookie tải tệp không hợp lệ.")
+
     request: dict[str, Any] = {
         "url": _UPLOAD_URL,
         "timeout": 30,
@@ -114,7 +123,7 @@ def _build_request(
             "Referer": "https://www.facebook.com",
             "Accept": "text/html",
             "User-Agent": random.choice(USER_AGENTS),
-            "Cookie": dataFB["cookieFacebook"],
+            "Cookie": cookie.strip(" \t"),
         },
         "data": {
             "voice_clip": False,

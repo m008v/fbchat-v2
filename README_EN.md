@@ -7,7 +7,7 @@
 [![Status](https://img.shields.io/badge/status-active-22c55e)](https://github.com/m008v/fbchat-v2)
 [![PyPI](https://img.shields.io/pypi/v/fbchat-v2?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/fbchat-v2/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Source](https://img.shields.io/badge/source-2.4.1-blue)](https://github.com/m008v/fbchat-v2/tree/main)
+[![Source](https://img.shields.io/badge/source-2.4.2-blue)](https://github.com/m008v/fbchat-v2/tree/main)
 [![Issues](https://img.shields.io/github/issues/m008v/fbchat-v2?color=orange)](https://github.com/m008v/fbchat-v2/issues)
 [![License](https://img.shields.io/badge/license-See%20LICENSE-lightgrey)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-MinhHuyDev-26A5E4?logo=telegram&logoColor=white)](https://t.me/MinhHuyDev)
@@ -20,7 +20,7 @@
 
 
 > [!IMPORTANT]
-> The `main` branch (`2.4.1`) uses `async/await`. If you're upgrading from an older version, update your function calls using the examples below. To keep using the synchronous API, use [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
+> The `main` branch (`2.4.2`) uses `async/await`. If you're upgrading from an older version, update your function calls using the examples below. To keep using the synchronous API, use [v2.1.4](https://github.com/m008v/fbchat-v2/tree/v2.1.4).
 
 > [!WARNING]
 > This is not an official Facebook product. For the official chatbot API, see [Messenger Platform](https://developers.facebook.com/docs/messenger-platform/). `fbchat-v2` uses personal Facebook accounts and session cookies, which carries risks for your session credentials and account. Consider those risks before using it.
@@ -36,7 +36,7 @@ I'm MinhHuyDev (`m008v`), the author and maintainer of this project.
 Version 2.3.4 adds MQTT/E2EE reconnect support: network retries, separate
 authentication failures, and connection-state callbacks.
 See the [configuration guide](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại).
-To run E2EE on `main`, build the `2.4.1` Go bridge from the same source.
+To run E2EE on `main`, build the `2.4.2` Go bridge from the same source.
 
 Thanks to everyone who has shared ideas and reported bugs. This is an unofficial API, so features can break when Facebook changes. If you run into a problem, open an issue on [GitHub](https://github.com/m008v/fbchat-v2/issues) with reproduction steps and redacted logs, or reach me on [Telegram](https://t.me/MinhHuyDev).
 
@@ -90,7 +90,7 @@ The library uses a personal account's cookies or login credentials rather than t
 ### Facebook Features (`_features._facebook`)
 
 - React and unreact to timeline posts ([`_reactionPost`](https://github.com/m008v/fbchat-v2/blob/main/src/_features/_facebook/README_EN.md#-spotlight-_reactionpostpy-post-reactions): Like, Love, Care, Haha, Wow, Sad, Angry, Undo).
-- Create posts (`_createPost`), archive posts (`_archivePost`), and delete posts (`_deletePost`).
+- Create posts (`_createPost`) requesting a public audience (`base_state=EVERYONE`), archive posts (`_archivePost`), and delete posts (`_deletePost`).
 - Search users (`_search`), fetch profile info (`_get_user_info`), and manage notifications (`_notification`).
 - Block/unblock (`_blocking`), unfriend users (`_unFriend`), and manage Marketplace and Professional Mode.
 - See the [Facebook Features Documentation](https://github.com/m008v/fbchat-v2/blob/main/src/_features/_facebook/README_EN.md) for usage details.
@@ -188,7 +188,7 @@ fbchat-v2/
 | Component | Minimum | Recommended | Notes |
 |---|---|---|---|
 | Python | 3.10 | 3.11 / 3.12 | Required |
-| Go (toolchain) | 1.26.10 | 1.26.10+ | **Only required for E2EE** - used to build `fbchat-bridge-e2ee` |
+| Go (toolchain) | 1.26.12 | 1.26.12+ | **Only required for E2EE** - used to build `fbchat-bridge-e2ee` |
 | Git | any | latest | Needed for `go mod tidy` to pull `mautrix/meta` |
 | OS | Windows / Linux / macOS | - | - |
 | RAM | 256 MB | 1 GB+ | The E2EE bridge uses about 80-150 MB while running |
@@ -271,7 +271,7 @@ You can skip this step if you only use HTTP APIs or the regular MQTT listener. T
 
 #### 5.1. Install the Go toolchain
 
-- Download it from: <https://go.dev/dl/> (Go >= 1.26.10).
+- Download it from: <https://go.dev/dl/> (Go >= 1.26.12).
 - After installation, open a new terminal and check:
 
   ```bash
@@ -315,9 +315,9 @@ The first build may take a few minutes and about 300 MB of Go module cache. Afte
 ```bash
 cd ..
 # Windows
-python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.4.1
+python scripts/smoke_bridge_rpc.py .\build\fbchat-bridge-e2ee.exe --expected-version 2.4.2
 # Linux/macOS
-python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.4.1
+python scripts/smoke_bridge_rpc.py ./build/fbchat-bridge-e2ee --expected-version 2.4.2
 ```
 
 If the binary is not in the default location, set the environment variable:
@@ -501,8 +501,11 @@ listener_task = asyncio.create_task(listener.connect_mqtt())
 try:
     while True:
         event = await listener.get_message(timeout=30)
-        if event is not None:
-            print(event)
+        if event is None:
+            if listener.connection_state in {"stopped", "auth_required", "fatal"}:
+                break
+            continue
+        print(event)
 finally:
     await listener.disconnect()
     await listener_task
@@ -632,7 +635,7 @@ ruff check src tests scripts
 black --check src tests scripts
 mypy
 python -m build --wheel
-python scripts/verify_distribution.py dist/fbchat_v2-2.4.1-py3-none-any.whl
+python scripts/verify_distribution.py dist/fbchat_v2-2.4.2-py3-none-any.whl
 git diff --check
 ```
 

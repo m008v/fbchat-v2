@@ -21,15 +21,13 @@ Hai chế độ dùng:
        # ... đợi event "e2eeConnected" ...
 
        sender = E2EESender(listener=listener)
-         sender.send(chat_jid="100012345678@msgr", contentSend="pong")
-         sender.send_to_user("100012345678", "chủ động nhắn bằng Facebook ID")
+       sender.send(chat_jid="100012345678@msgr", contentSend="pong")
+       sender.send_to_user("100012345678", "chủ động nhắn bằng Facebook ID")
 
-2. **Standalone** — tự spawn bridge, tự ``connect()`` + ``connect_e2ee()``::
+2. **Standalone** - khởi động bridge riêng và chờ hai kênh sẵn sàng::
 
-       sender = E2EESender(dataFB=dataFB, log_level="warn")
-       sender.connect()           # blocking pairing handshake
-         sender.send(chat_jid="100012345678", contentSend="hello")  # auto → 100012345678@msgr
-       sender.close()
+       async with E2EESender(dataFB=dataFB, log_level="warn") as sender:
+           await sender.asend(chat_jid="100012345678", contentSend="hello")
 
 API ``send(...)`` mô phỏng style của ``_send.py`` — trả về dict với
 ``{"success": 1, ...}``, ``{"uncertain": 1, ...}`` hoặc ``{"error": 1, ...}``.
@@ -42,8 +40,10 @@ Author: MinhHuyDev
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import datetime
+import logging
+import math
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -57,16 +57,28 @@ from _messaging._listening_e2ee import (
     BridgeError,
     DELIVERY_STATUS_UNKNOWN,
     _BridgeProcess,
+    _bridge_cookies,
     _resolve_binary,
-    parse_cookie_string,
     listeningE2EEEvent,
-    _REQUIRED_COOKIES,
+)
+from _messaging._reconnect import (
+    ReconnectPolicy,
+    finish_listener_worker,
+    run_listener_worker,
 )
 
 if TYPE_CHECKING:
     from _core._transport import AccountTransport
 
 E2EE_MESSENGER_SERVER = "msgr"
+_logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True, repr=False)
+class _ConnectAttempt:
+    enable_e2ee: bool
+    bridge: _BridgeProcess | None = None
+    info: dict[str, Any] = field(default_factory=dict)
 
 
 def _resolve_device_path(device_path: str | None) -> str | None:
@@ -179,8 +191,11 @@ class api:
         self._account_transport: AccountTransport | None = (
             current_account_transport() if self._owns_bridge else None
         )
+        self._lifecycle_lock = threading.Lock()
+        self._connecting: _ConnectAttempt | None = None
         self._bridge: Optional[_BridgeProcess] = None
         self._connected = False
+        self._e2ee_connected = False
 
         # Compat fields giống _send.api
         self.results: dict[str, Any] = {}
@@ -201,11 +216,13 @@ class api:
                     "(thường trong daemon thread) trước khi send."
                 )
             return br
-        if self._bridge is None:
+        with self._lifecycle_lock:
+            br = self._bridge
+        if br is None:
             raise RuntimeError(
                 "Standalone sender chưa connect — gọi sender.connect() trước."
             )
-        return self._bridge
+        return br
 
     def _resolve_standalone_proxy(
         self,
@@ -215,45 +232,31 @@ class api:
         return effective_proxy, transport
 
     # ------------------------------------------------------------------
-    def connect(
-        self, *, enable_e2ee: bool = True, timeout: float = 120.0
-    ) -> dict[str, Any]:
-        """Standalone mode: spawn bridge + pair với Meta."""
+    def _begin_connect(self, enable_e2ee: bool) -> _ConnectAttempt | None:
         if self._listener is not None:
             raise RuntimeError("connect() chỉ dùng cho standalone mode.")
-        if self._connected:
-            return {"already": True}
+        with self._lifecycle_lock:
+            if self._connected:
+                if enable_e2ee and not self._e2ee_connected:
+                    raise RuntimeError(
+                        "Sender chỉ kết nối kênh thường. Hãy đóng phiên hiện tại "
+                        "và kết nối lại để bật E2EE."
+                    )
+                return None
+            if self._connecting is not None:
+                raise RuntimeError("Standalone sender đang kết nối.")
+            self._connecting = _ConnectAttempt(enable_e2ee)
+            return self._connecting
 
-        data_fb = self.dataFB
-        if data_fb is None:
-            raise RuntimeError("Standalone sender không có dữ liệu phiên Facebook.")
-
-        effective_proxy, transport = self._resolve_standalone_proxy()
-
-        binary = (
-            Path(self._binary_path_override)
-            if self._binary_path_override
-            else _resolve_binary()
-        )
-        bridge = _BridgeProcess(binary)
-        if (
-            transport is not None
-            and hasattr(bridge, "_account_transport")
-            and bridge._account_transport is None
-        ):
-            bridge._account_transport = transport
-        self._bridge = bridge
-
+    def _connect_blocking(self, attempt: _ConnectAttempt, timeout: float) -> None:
         try:
-            cks = parse_cookie_string(data_fb["cookieFacebook"])
-            missing = [c for c in _REQUIRED_COOKIES if c not in cks]
-            if missing:
-                raise ValueError(f"Thiếu cookie bắt buộc cho E2EE: {missing}")
-            keep = {"c_user", "xs", "datr", "fr", "sb", "wd", "presence"}
-            cookies = {k: v for k, v in cks.items() if k in keep}
-
+            if not math.isfinite(timeout) or timeout <= 0:
+                raise ValueError("timeout phải là số hữu hạn lớn hơn 0.")
+            if self.dataFB is None:
+                raise RuntimeError("Standalone sender không có dữ liệu phiên Facebook.")
+            effective_proxy, transport = self._resolve_standalone_proxy()
             cfg: dict[str, Any] = {
-                "cookies": cookies,
+                "cookies": _bridge_cookies(self.dataFB["cookieFacebook"]),
                 "platform": "facebook",
                 "logLevel": self.log_level,
                 "e2eeMemoryOnly": self.e2ee_memory_only,
@@ -262,42 +265,93 @@ class api:
             if device_path:
                 cfg["devicePath"] = device_path
             if effective_proxy is not None:
-                hello = bridge.call_blocking("hello", timeout=timeout)
-                capabilities = hello.get("capabilities")
-                if (
-                    not isinstance(capabilities, list)
-                    or "accountProxy" not in capabilities
-                ):
-                    raise BridgeError("Bridge chưa hỗ trợ proxy theo tài khoản.")
                 cfg["proxy"] = effective_proxy
 
-            bridge.call_blocking("newClient", cfg)
-            info = bridge.call_blocking("connect", timeout=timeout)
-            if enable_e2ee:
-                bridge.call_blocking("connectE2EE", timeout=timeout)
-        except BaseException:
-            # Standalone mode owns this process. A failed handshake leaves no
-            # usable state to reuse, so fail closed and reap it immediately.
-            with contextlib.suppress(Exception):
+            binary = (
+                Path(self._binary_path_override)
+                if self._binary_path_override
+                else _resolve_binary()
+            )
+            with self._lifecycle_lock:
+                if self._connecting is not attempt:
+                    raise BridgeError("Sender đã đóng trước khi khởi động bridge.")
+            bridge = _BridgeProcess(binary)
+            with self._lifecycle_lock:
+                if self._connecting is attempt:
+                    attempt.bridge = bridge
+            if attempt.bridge is None:
                 bridge.close()
-            if self._bridge is bridge:
-                self._bridge = None
-            self._connected = False
+                raise BridgeError("Sender đã đóng trong khi khởi động bridge.")
+            if transport is not None and bridge._account_transport is None:
+                bridge._account_transport = transport
+
+            # Giữ timeout riêng cho từng RPC connect của sender. Giới hạn các
+            # pha còn lại trên instance này, không đổi mặc định của listener.
+            bridge.REGULAR_CONNECT_TIMEOUT = timeout
+            bridge.E2EE_CONNECT_TIMEOUT = timeout
+            bridge.CONTRACT_TIMEOUT = min(timeout, bridge.CONTRACT_TIMEOUT)
+            bridge.NEW_CLIENT_TIMEOUT = min(timeout, bridge.NEW_CLIENT_TIMEOUT)
+            bridge.HEALTH_RPC_TIMEOUT = min(timeout, bridge.HEALTH_RPC_TIMEOUT)
+            bridge.REGULAR_READY_TIMEOUT = min(timeout, bridge.REGULAR_READY_TIMEOUT)
+            bridge.E2EE_READY_TIMEOUT = min(timeout, bridge.E2EE_READY_TIMEOUT)
+            attempt.info = bridge.connect_client(
+                cfg,
+                enable_e2ee=attempt.enable_e2ee,
+                reconnect_policy=ReconnectPolicy(enabled=False),
+            )
+        except BaseException:
+            failed = self._detach_bridge(attempt)
+            if failed is not None:
+                try:
+                    failed.close()
+                except Exception:
+                    _logger.warning("Không đóng được bridge sau lỗi kết nối sender.")
             raise
-        self._connected = True
-        print(
-            f"[{datetime.datetime.now()}] E2EE sender ready "
-            f"(user={(info.get('user') or {}).get('id')})"
-        )
-        return info
+
+    def _publish_connection(self, attempt: _ConnectAttempt) -> dict[str, Any]:
+        # Chỉ caller được công bố kết nối sau khi đã nhận kết quả từ worker.
+        with self._lifecycle_lock:
+            if self._connecting is not attempt or attempt.bridge is None:
+                raise BridgeError("Sender đã đóng trong khi kết nối.")
+            self._bridge = attempt.bridge
+            self._connected = True
+            self._e2ee_connected = attempt.enable_e2ee
+            self._connecting = None
+        return attempt.info
+
+    def connect(
+        self, *, enable_e2ee: bool = True, timeout: float = 120.0
+    ) -> dict[str, Any]:
+        """Khởi động bridge riêng và chờ các kênh được yêu cầu sẵn sàng."""
+        attempt = self._begin_connect(enable_e2ee)
+        if attempt is None:
+            return {"already": True}
+        self._connect_blocking(attempt, timeout)
+        return self._publish_connection(attempt)
 
     async def aconnect(
         self, *, enable_e2ee: bool = True, timeout: float = 120.0
     ) -> dict[str, Any]:
-        """Standalone mode bất đồng bộ: spawn bridge và pair ngoài event loop."""
-        return await asyncio.to_thread(
-            self.connect, enable_e2ee=enable_e2ee, timeout=timeout
-        )
+        """Khi bị hủy, đóng đúng bridge của lượt này và đợi worker thoát."""
+        attempt = self._begin_connect(enable_e2ee)
+        if attempt is None:
+            return {"already": True}
+        try:
+            worker = run_listener_worker(
+                lambda: self._connect_blocking(attempt, timeout)
+            )
+        except BaseException:
+            self._detach_bridge(attempt)
+            raise
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            bridge = self._detach_bridge(attempt)
+            await finish_listener_worker(
+                worker, bridge.close if bridge is not None else None
+            )
+            raise
+        return self._publish_connection(attempt)
 
     # ------------------------------------------------------------------
     def send(
@@ -342,43 +396,39 @@ class api:
                 normalize_chat_jid(replySenderJid) if replySenderJid else ""
             )
         except ValueError as exc:
-            self.results = {
+            result: dict[str, Any] = {
                 "error": 1,
                 "payload": {
                     "error-decription": str(exc),
                     "error-code": "invalid_chat_jid",
                 },
             }
-            return self.results
+            self.results = result
+            return result
 
-        # Lưu vào instance để debug/log như _send.api
-        self.chat_jid = normalized_chat_jid
-        self.content = str(contentSend)
-        self.replyToId = replyMessage or ""
-        self.replyToSenderJid = normalized_reply_sender_jid
-
+        content = str(contentSend)
+        reply_to_id = replyMessage or ""
         try:
             data = self.bridge.call_blocking(
                 "sendE2EEMessage",
                 {
-                    "chatJid": self.chat_jid,
-                    "text": self.content,
-                    "replyToId": self.replyToId,
-                    "replyToSenderJid": self.replyToSenderJid,
+                    "chatJid": normalized_chat_jid,
+                    "text": content,
+                    "replyToId": reply_to_id,
+                    "replyToSenderJid": normalized_reply_sender_jid,
                 },
                 timeout=timeout,
             )
         except BridgeError as exc:
-            self.results = {
+            result = {
                 "error": 1,
                 "payload": {
                     "error-decription": str(exc),
                     "error-code": "bridge_error",
                 },
             }
-            return self.results
         except TransportError as exc:
-            self.results = {
+            result = {
                 "error": 1,
                 "payload": {
                     "error-decription": str(exc),
@@ -386,37 +436,35 @@ class api:
                     "retry_after": exc.retry_after,
                 },
             }
-            return self.results
         except RuntimeError as exc:
-            self.results = {
+            result = {
                 "error": 1,
                 "payload": {
                     "error-decription": str(exc),
                     "error-code": "not_connected",
                 },
             }
-            return self.results
-
-        # Bridge trả về SendMessageResult: {messageId, timestampMs, ...}
-        payload = {
-            "messageID": data.get("messageId") or data.get("id"),
-            "timestamp": data.get("timestampMs") or data.get("timestamp") or 0,
-        }
-        delivery_status = data.get("deliveryStatus")
-        if isinstance(delivery_status, str) and delivery_status:
-            payload["deliveryStatus"] = delivery_status
-        if delivery_status == DELIVERY_STATUS_UNKNOWN:
-            payload["retryable"] = False
-            self.results = {
-                "uncertain": 1,
-                "payload": payload,
+        else:
+            payload = {
+                "messageID": data.get("messageId") or data.get("id"),
+                "timestamp": data.get("timestampMs") or data.get("timestamp") or 0,
             }
-            return self.results
-        self.results = {
-            "success": 1,
-            "payload": payload,
-        }
-        return self.results
+            delivery_status = data.get("deliveryStatus")
+            if isinstance(delivery_status, str) and delivery_status:
+                payload["deliveryStatus"] = delivery_status
+            if delivery_status == DELIVERY_STATUS_UNKNOWN:
+                payload["retryable"] = False
+                result = {"uncertain": 1, "payload": payload}
+            else:
+                result = {"success": 1, "payload": payload}
+
+        # Các trường tương thích chỉ dùng để debug khi nhiều lệnh gửi chạy song song.
+        self.chat_jid = normalized_chat_jid
+        self.content = content
+        self.replyToId = reply_to_id
+        self.replyToSenderJid = normalized_reply_sender_jid
+        self.results = result
+        return result
 
     # ------------------------------------------------------------------
     async def asend(
@@ -505,19 +553,42 @@ class api:
         return await asyncio.to_thread(self.reply, evt_data, contentSend, timeout)
 
     # ------------------------------------------------------------------
-    def close(self) -> None:
-        """Đóng bridge nếu sender tự sở hữu (standalone mode)."""
-        if self._owns_bridge and self._bridge is not None:
-            self._bridge.close()
+    def _detach_bridge(
+        self, attempt: _ConnectAttempt | None = None
+    ) -> _BridgeProcess | None:
+        if not self._owns_bridge:
+            return None
+        with self._lifecycle_lock:
+            pending = self._connecting
+            if attempt is not None and pending is not attempt:
+                return None
+            bridge = pending.bridge if pending is not None else self._bridge
+            self._connecting = None
             self._bridge = None
             self._connected = False
+            self._e2ee_connected = False
+            return bridge
+
+    def close(self) -> None:
+        """Đóng bridge nếu sender tự sở hữu (standalone mode)."""
+        bridge = self._detach_bridge()
+        if bridge is not None:
+            bridge.close()
 
     async def aclose(self) -> None:
-        """Đóng bridge bất đồng bộ ngoài event loop."""
-        await asyncio.to_thread(self.close)
+        """Tách bridge hiện tại rồi chờ đóng xong, kể cả khi bị hủy nhiều lần."""
+        bridge = self._detach_bridge()
+        if bridge is None:
+            return
+        worker = run_listener_worker(bridge.close)
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            await finish_listener_worker(worker, None)
+            raise
 
     def __enter__(self) -> "api":
-        if self._owns_bridge and not self._connected:
+        if self._owns_bridge:
             self.connect()
         return self
 
@@ -525,7 +596,7 @@ class api:
         self.close()
 
     async def __aenter__(self) -> "api":
-        if self._owns_bridge and not self._connected:
+        if self._owns_bridge:
             await self.aconnect()
         return self
 

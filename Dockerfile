@@ -41,6 +41,7 @@ ENV PATH="/opt/fbchat/bin:${PATH}" \
     XDG_CONFIG_HOME=/app/.config \
     FBCHAT_E2EE_BIN=/usr/local/bin/fbchat-bridge-e2ee
 RUN useradd --uid 10001 --create-home --user-group fbchat \
+    && install -d -m 0755 /usr/local/share/fbchat \
     && install -d -m 0700 -o fbchat -g fbchat /app/.state /app/.config
 COPY --from=python-build /opt/fbchat /opt/fbchat
 COPY --from=bridge-build --chmod=0555 /out/fbchat-bridge-e2ee /usr/local/bin/fbchat-bridge-e2ee

@@ -8,6 +8,8 @@
 !CHANGELOG.md
 !bridge-e2ee/
 !bridge-e2ee/**
+bridge-e2ee/**/.tmp
+bridge-e2ee/**/.tmp/**
 !src/
 src/**
 !src/_core/

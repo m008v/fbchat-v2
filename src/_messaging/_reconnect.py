@@ -9,6 +9,8 @@ import random
 import ssl
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,15 +40,30 @@ _REASONS = frozenset(
 )
 
 
+def run_listener_worker(action: Callable[[], None]) -> asyncio.Future[None]:
+    """Run a listener or its stop hook independently of the default RPC pool."""
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fbchat-listener")
+    try:
+        worker = loop.run_in_executor(executor, copy_context().run, action)
+    except BaseException:
+        executor.shutdown(wait=False)
+        raise
+    # The blocking action has already returned when the callback runs. Never
+    # join a still-running action if its asyncio wrapper was cancelled.
+    worker.add_done_callback(lambda done: executor.shutdown(wait=not done.cancelled()))
+    return worker
+
+
 async def finish_listener_worker(
-    worker: asyncio.Task[None], stop: Callable[[], None] | None
+    worker: asyncio.Future[None], stop: Callable[[], None] | None
 ) -> None:
     """Finish cancellation cleanup even if the caller is cancelled repeatedly."""
 
     async def cleanup() -> None:
         if stop is not None:
             try:
-                await asyncio.to_thread(stop)
+                await run_listener_worker(stop)
             except Exception:
                 logging.getLogger(__name__).warning(
                     "Listener stop failed during cleanup"

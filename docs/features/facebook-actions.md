@@ -18,7 +18,7 @@ Mọi API trong bảng là coroutine và phần lớn nhận optional keyword-on
 | Module | Chữ ký rút gọn | Mục đích |
 |---|---|---|
 | `_changeBio` | `func(dataFB, newContents, uploadPost=False)` | Đổi bio |
-| `_createPost` | `func(dataFB, newContents, attachmentID=None)` | Tạo bài timeline |
+| `_createPost` | `func(dataFB, newContents, attachmentID=None)` | Yêu cầu đăng công khai (`base_state=EVERYONE`) |
 | `_archivePost` | `func(dataFB, postID, typePost="my_post")` | Lưu trữ bài viết |
 | `_deletePost` | `func(dataFB, postID, typePost="my_post")` | Xóa bài viết (vào thùng rác) |
 | `_professional` | `func(dataFB, statusBusiness=None)` | Bật/tắt Professional mode |
@@ -51,6 +51,10 @@ async with httpx.AsyncClient(timeout=30) as client:
         client=client,
     )
 ```
+
+> **Chỉ dùng `_createPost.func` với nội dung có thể công khai.** Hàm luôn gửi
+> `base_state=EVERYONE` với hai danh sách `allow` và `deny` rỗng, chưa cho
+> chọn đối tượng khác. Hãy kiểm tra đối tượng xem thực tế trên Facebook.
 
 `_createPost` chưa có schema Composer ổn định cho attachment. Truyền `attachmentID` sẽ raise `NotImplementedError`, tránh trường hợp caller tưởng ảnh đã được đăng trong khi module âm thầm bỏ qua.
 

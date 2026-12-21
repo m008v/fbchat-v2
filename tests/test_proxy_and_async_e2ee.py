@@ -463,15 +463,19 @@ async def test_e2ee_sender_standalone_inherits_proxy_checks_capability_and_suppo
     _mock_http_home(monkeypatch)
     created: list[Any] = []
 
-    class FakeBridge:
-        capabilities = ["accountProxy"]
+    class FakeBridge(e2ee._BridgeProcess):
+        capabilities = [
+            *e2ee._BRIDGE_REQUIRED_CAPABILITIES,
+            "structuredConnectionStatus",
+            "accountProxy",
+        ]
 
-        def __init__(self, binary: Path) -> None:
-            self.binary = binary
+        def _spawn(self) -> int:
             self.closed = False
             self.calls: list[tuple[str, dict[str, Any] | None]] = []
             self._account_transport = None
             created.append(self)
+            return 1
 
         def call_blocking(
             self,
@@ -481,9 +485,19 @@ async def test_e2ee_sender_standalone_inherits_proxy_checks_capability_and_suppo
         ) -> dict[str, Any]:
             self.calls.append((method, params))
             if method == "hello":
-                return {"capabilities": list(self.capabilities)}
+                return {
+                    "protocolVersion": 1,
+                    "bridgeVersion": e2ee.BRIDGE_RELEASE_VERSION
+                    or e2ee._expected_package_version(),
+                    "capabilities": list(self.capabilities),
+                }
             if method == "connect":
                 return {"user": {"id": "101"}}
+            if method == "isConnected":
+                return {
+                    "connected": True,
+                    "e2eeConnected": ("connectE2EE", None) in self.calls,
+                }
             if method == "sendE2EEMessage":
                 return {"messageId": "mid-e2ee-1", "timestampMs": 1_700_000_000_001}
             return {}
@@ -533,20 +547,110 @@ async def test_e2ee_sender_standalone_inherits_proxy_checks_capability_and_suppo
         assert bridge.closed is True
         assert bridge._account_transport is transport
         call_methods = [m for m, _ in bridge.calls]
-        assert call_methods[:4] == ["hello", "newClient", "connect", "connectE2EE"]
+        assert call_methods[:6] == [
+            "hello",
+            "newClient",
+            "connect",
+            "isConnected",
+            "connectE2EE",
+            "isConnected",
+        ]
         new_client_cfg = bridge.calls[1][1]
         assert new_client_cfg is not None
         assert new_client_cfg["proxy"] == "socks5://127.0.0.1:1080"
 
         # Nếu bridge cũ không có capability accountProxy -> fail-closed & đóng bridge.
-        FakeBridge.capabilities = []
+        FakeBridge.capabilities.remove("accountProxy")
         legacy_sender = e2ee_sender.api(dataFB=session, binary_path="fake-bridge")
         with pytest.raises(e2ee.BridgeError, match="accountProxy|proxy"):
             await legacy_sender.aconnect()
         assert len(created) == 2
         assert created[1].closed is True
+        assert created[1].calls == [("hello", None)]
         assert legacy_sender._bridge is None
         assert legacy_sender._connected is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    ["unknown", "bridge_error", "rate_limited", "not_connected", "invalid_chat_jid"],
+)
+async def test_concurrent_e2ee_sends_isolate_payloads_and_results(outcome: str) -> None:
+    invalid = outcome == "invalid_chat_jid"
+    before_rpc = threading.Barrier(2, timeout=5)
+    after_result = threading.Barrier(2, timeout=5)
+
+    class InterleavedSender(e2ee_sender.api):
+        @property
+        def bridge(self) -> e2ee._BridgeProcess:
+            # JID sai bị loại trước khi gọi bridge nên chỉ đợi nếu có đủ hai RPC.
+            if not invalid:
+                before_rpc.wait()
+            return super().bridge
+
+        def __setattr__(self, name: str, value: object) -> None:
+            super().__setattr__(name, value)
+            if name == "results" and value:
+                # Ép hai lệnh cùng ghi kết quả debug trước khi trả về.
+                after_result.wait()
+
+    def rpc(
+        method: str, params: dict[str, object], timeout: float
+    ) -> dict[str, object]:
+        if timeout == 11:
+            return {"messageId": "mid-a", "timestampMs": 1}
+        if outcome == "bridge_error":
+            raise e2ee.BridgeError("mock failure")
+        if outcome == "rate_limited":
+            raise TransportError("rate_limited", retry_after=3)
+        if outcome == "not_connected":
+            raise RuntimeError("mock disconnect")
+        return {"messageId": "mid-b", "timestampMs": 2, "deliveryStatus": "unknown"}
+
+    listener = Mock(spec=e2ee.listeningE2EEEvent)
+    listener._bridge = Mock(spec=e2ee._BridgeProcess)
+    listener._bridge.call_blocking.side_effect = rpc
+    sender = InterleavedSender(listener=listener)
+    first, second = await asyncio.gather(
+        sender.asend("101", "alpha", "reply-a", "111", timeout=11),
+        sender.asend("bad" if invalid else "202", "beta", "reply-b", "222", timeout=22),
+    )
+
+    calls = listener._bridge.call_blocking.call_args_list
+    assert len(calls) == (1 if invalid else 2)
+    assert all(call.args[0] == "sendE2EEMessage" for call in calls)
+    requests = {call.kwargs["timeout"]: call.args[1] for call in calls}
+    assert requests[11] == {
+        "chatJid": "101@msgr",
+        "text": "alpha",
+        "replyToId": "reply-a",
+        "replyToSenderJid": "111@msgr",
+    }
+    if not invalid:
+        assert requests[22] == {
+            "chatJid": "202@msgr",
+            "text": "beta",
+            "replyToId": "reply-b",
+            "replyToSenderJid": "222@msgr",
+        }
+    assert first == {"success": 1, "payload": {"messageID": "mid-a", "timestamp": 1}}
+    if outcome == "unknown":
+        assert second == {
+            "uncertain": 1,
+            "payload": {
+                "messageID": "mid-b",
+                "timestamp": 2,
+                "deliveryStatus": "unknown",
+                "retryable": False,
+            },
+        }
+    else:
+        assert second["error"] == 1
+        assert second["payload"]["error-code"] == outcome
+        if outcome == "rate_limited":
+            assert second["payload"]["retry_after"] == 3
+    assert sender.results in (first, second)
 
 
 @pytest.mark.asyncio

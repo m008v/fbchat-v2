@@ -139,7 +139,7 @@ def test_login_reuses_the_challenge_and_saves_verified_encrypted_session(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    cookie = "c_user=100; xs=fixture-cookie-only; "
+    cookie = "c_user=100; xs=fixture-cookie-only; datr=device; fr=browser; "
     calls: list[str] = []
 
     async def login_request(self: object, form: dict[str, object]) -> dict[str, object]:
@@ -158,6 +158,8 @@ def test_login_reuses_the_challenge_and_saves_verified_encrypted_session(
             "session_cookies": [
                 {"name": "c_user", "value": "100"},
                 {"name": "xs", "value": "fixture-cookie-only"},
+                {"name": "datr", "value": "device"},
+                {"name": "fr", "value": "browser"},
             ]
         }
 
@@ -196,7 +198,7 @@ def test_doctor_validates_live_session_without_rewriting_saved_file(
     monkeypatch.setenv(
         "FBCHAT_E2EE_SHA256", hashlib.sha256(path.read_bytes()).hexdigest()
     )
-    cookie = "c_user=100; xs=fixture-cookie;"
+    cookie = "c_user=100; xs=fixture-cookie; datr=device; fr=browser;"
     storage = open_session_storage(create_key=True)
     storage.save(cookie)
     original = storage.filepath.read_bytes()
@@ -208,7 +210,7 @@ def test_doctor_validates_live_session_without_rewriting_saved_file(
         assert cookies == cookie
         if expired:
             raise TransportError("auth_required")
-        return {"FacebookID": "100"}
+        return {"FacebookID": "100", "cookieFacebook": cookies}
 
     monkeypatch.setattr(cli, "_probe_meta", probe)
     monkeypatch.setattr(cli, "dataGetHome", validate)
@@ -218,7 +220,109 @@ def test_doctor_validates_live_session_without_rewriting_saved_file(
     for label in ("Python", "Go bridge", "Meta HTTPS"):
         assert f"[OK] {label}" in output
     assert f"[{'FAIL' if expired else 'OK'}] Phiên Facebook" in output
+    if not expired:
+        assert "[OK] Cookie cho bot mẫu" in output
     assert cookie not in output
+
+
+@pytest.mark.parametrize("extra", ["", "fr=present;", "datr=present; fr= ;"])
+def test_doctor_distinguishes_http_from_starter_readiness(
+    cli_workspace, monkeypatch, capsys, extra
+):
+    cookie = "c_user=100; xs=http-only-private; " + extra
+    storage = open_session_storage(create_key=True)
+    storage.save(cookie)
+    original = storage.filepath.read_bytes()
+
+    async def available(proxy):
+        return True
+
+    async def validate(cookies):
+        return {"FacebookID": "100", "cookieFacebook": cookies}
+
+    monkeypatch.setattr(cli, "_check_bridge", lambda: True)
+    monkeypatch.setattr(cli, "_check_meta", available)
+    monkeypatch.setattr(cli, "dataGetHome", validate)
+    assert cli.main(["doctor"]) == 1
+    output = capsys.readouterr().out
+    assert "[OK] Phiên Facebook" in output
+    assert "[FAIL] Cookie cho bot mẫu" in output
+    assert "http-only-private" not in output
+    assert storage.filepath.read_bytes() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [True, False])
+async def test_login_checks_starter_before_writing_storage(
+    cli_workspace, monkeypatch, existing
+):
+    if existing:
+        storage = open_session_storage(create_key=True)
+        storage.save("c_user=101; xs=previous; datr=test; fr=test;")
+        original = storage.filepath.read_bytes()
+
+    async def login(self, **kwargs):
+        return {"success": {"setCookies": "c_user=100; xs=private;"}}
+
+    async def validate(cookies):
+        return {"FacebookID": "100", "cookieFacebook": cookies}
+
+    monkeypatch.setattr(cli.loginFacebook, "main", login)
+    monkeypatch.setattr(cli, "dataGetHome", validate)
+    with pytest.raises(cli.CLIError, match="bot mẫu") as failure:
+        await cli._login_and_save("example", "unused")
+    assert "private" not in str(failure.value)
+    if existing:
+        assert storage.filepath.read_bytes() == original
+    else:
+        assert not (cli_workspace / ".state" / "session.enc").exists()
+        assert not (cli_workspace / "config" / "fbchat-v2" / "keys").exists()
+
+
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("missing digest"), OSError("hidden-path")]
+)
+def test_install_does_not_download_over_unverifiable_cache(
+    cli_workspace, monkeypatch, capsys, failure
+):
+    binary = cli_workspace / "cache.exe"
+    binary.write_bytes(b"cached bridge")
+
+    def fail_verification(_):
+        raise failure
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("verification unavailable, no replacement allowed")
+
+    monkeypatch.setattr(cli.bridge, "_bridge_cache_path", lambda: binary)
+    monkeypatch.setattr(cli.bridge, "_verify_managed_binary", fail_verification)
+    monkeypatch.setattr(cli.bridge, "_download_bridge", unexpected_download)
+    assert cli.main(["bridge", "install"]) == 1
+    assert binary.read_bytes() == b"cached bridge"
+    assert "hidden-path" not in capsys.readouterr().err
+
+
+def test_install_does_not_replace_cache_after_stat_failure(
+    cli_workspace, monkeypatch, capsys
+):
+    binary = cli_workspace / "cached.exe"
+    binary.write_bytes(b"verified by another installation")
+    real_stat = Path.stat
+
+    def denied(path, *args, **kwargs):
+        if path == binary:
+            raise PermissionError("private-path")
+        return real_stat(path, *args, **kwargs)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unreadable cache must not trigger download")
+
+    monkeypatch.setattr(cli.bridge, "_bridge_cache_path", lambda: binary)
+    monkeypatch.setattr(cli.bridge, "_download_bridge", unexpected)
+    monkeypatch.setattr(Path, "stat", denied)
+    assert cli.main(["bridge", "install"]) == 1
+    assert "private-path" not in capsys.readouterr().err
+    assert binary.read_bytes() == b"verified by another installation"
 
 
 def test_missing_key_does_not_reinitialize_an_existing_session(

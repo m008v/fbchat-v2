@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import subprocess
 import threading
 import time
 from dataclasses import dataclass
@@ -13,10 +12,10 @@ from _core._console import safe_print as _safe_print
 from _messaging._bridge_errors import (
     BridgeError,
     _BRIDGE_STATE_EVENT,
-    _FAILURE_CLASS_BY_CODE,
-    _SAFE_BRIDGE_FAILURE_CODES,
-    _TERMINAL_CONNECTION_ERRORS,
+    _bridge_failure_reason,
     _classify_bridge_connection_error,
+    _safe_failure_code,
+    _safe_fatal_reason,
 )
 from _messaging._bridge_process import _BridgeRPCProcess
 from _messaging._bridge_redaction import _format_exception_chain
@@ -64,19 +63,13 @@ class _BridgeProcess(_BridgeRPCProcess):
                 "checkpoint_required",
             ):
                 self._account_transport._require_auth()
-            failure_code = (
-                raw_failure_code
-                if isinstance(raw_failure_code, str)
-                and raw_failure_code in _SAFE_BRIDGE_FAILURE_CODES
-                else ""
-            )
             retryable_value = status.get("retryable")
             return _BridgeHealth(
                 healthy=healthy,
                 connected=status.get("connected") is True,
                 e2ee_connected=status.get("e2eeConnected") is True,
                 native_reconnecting=status.get("nativeReconnecting") is True,
-                failure_code=failure_code,
+                failure_code=_safe_failure_code(raw_failure_code),
                 retryable=(
                     retryable_value if isinstance(retryable_value, bool) else None
                 ),
@@ -113,13 +106,20 @@ class _BridgeProcess(_BridgeRPCProcess):
             if self._closed or self._stop_event.is_set():
                 raise BridgeError("cannot start watchdog after bridge close")
             thread = threading.Thread(
-                target=self._watchdog_loop,
+                target=self._run_watchdog,
                 daemon=True,
                 name="bridge-watchdog",
             )
             self._watchdog_thread = thread
             thread.start()
             return thread
+
+    def _run_watchdog(self) -> None:
+        try:
+            self._watchdog_loop()
+        finally:
+            if not self._stop_event.is_set() and self._terminal_reason is None:
+                self._emit_bridge_fatal(reason="unknown", retries=0)
 
     def _watchdog_loop(self) -> None:
         failures = 0
@@ -128,26 +128,31 @@ class _BridgeProcess(_BridgeRPCProcess):
         native_reconnecting = False
         native_retry_deadline = 0.0
         while not self._stop_event.is_set():
-            if self._stop_event.wait(self.HEALTH_INTERVAL):
+            if (
+                self._stop_event.wait(self.HEALTH_INTERVAL)
+                or self._terminal_reason is not None
+            ):
                 return
             try:
                 proc, _ = self._snapshot_process()
                 if proc.poll() is not None:
                     raise BridgeError("bridge process exited")
+                with self._event_queue_lock:
+                    revision = self._connection_revision
                 health = self._probe_health()
                 if health is None:
                     continue
-                reason = _FAILURE_CLASS_BY_CODE.get(health.failure_code, "unknown")
-                if (
-                    health.retryable is False
-                    and reason not in _TERMINAL_CONNECTION_ERRORS
-                ):
-                    reason = "unknown"
-                if (
-                    health.permanent
-                    or health.retryable is False
-                    or reason in _TERMINAL_CONNECTION_ERRORS
-                ):
+                # Reader có thể đã nhận trạng thái mới sau phản hồi isConnected.
+                # Kiểm tra lại cả lúc xếp hàng để tránh race sau bước này.
+                with self._event_queue_lock:
+                    if revision != self._connection_revision:
+                        continue
+                reason = _bridge_failure_reason(
+                    health.failure_code,
+                    permanent=health.permanent,
+                    retryable=health.retryable,
+                )
+                if reason is not None and reason != "network":
                     self._enqueue_event(
                         {
                             "type": _BRIDGE_STATE_EVENT,
@@ -162,16 +167,11 @@ class _BridgeProcess(_BridgeRPCProcess):
                     return
                 if health.healthy:
                     unhealthy_checks = 0
+                    # Kết nối có thể ngắt và phục hồi giữa hai lần probe.
+                    # Probe chỉ kiểm tra binary (không có client) không có cờ này.
+                    if health.connected:
+                        self._enqueue_probe_state(health, revision)
                     if native_reconnecting:
-                        self._enqueue_event(
-                            {
-                                "type": _BRIDGE_STATE_EVENT,
-                                "data": {
-                                    "connected": health.connected,
-                                    "e2eeConnected": health.e2ee_connected,
-                                },
-                            }
-                        )
                         native_reconnecting = False
                         native_retry_deadline = 0.0
                         healthy_since = time.monotonic()
@@ -200,54 +200,61 @@ class _BridgeProcess(_BridgeRPCProcess):
                         failures = attempt
                         delay = self._recovery_retry_delay(attempt)
                         native_retry_deadline = now + delay
-                        self._enqueue_event(
-                            {
-                                "type": _BRIDGE_STATE_EVENT,
-                                "data": {
-                                    "connected": health.connected,
-                                    "e2eeConnected": health.e2ee_connected,
-                                    "reason": "network",
-                                    "nativeReconnecting": True,
-                                    "attempt": attempt,
-                                    "nextRetryIn": delay,
-                                },
-                            }
-                        )
+                    self._enqueue_probe_state(
+                        health,
+                        revision,
+                        attempt=failures,
+                        next_retry_in=native_retry_deadline - now,
+                    )
                     native_reconnecting = True
                     continue
                 native_reconnecting = False
                 native_retry_deadline = 0.0
                 unhealthy_checks += 1
                 if unhealthy_checks < self.UNHEALTHY_CHECK_LIMIT:
+                    self._enqueue_probe_state(health, revision)
                     continue
                 raise BridgeError("bridge connection remained unhealthy")
             except BridgeError as exc:
                 unhealthy_checks = 0
                 reason = _classify_bridge_connection_error(exc)
-                if reason in _TERMINAL_CONNECTION_ERRORS:
+                if reason != "network":
                     self._emit_bridge_fatal(reason=reason, retries=failures)
                     return
 
+            if self._terminal_reason is not None:
+                return
             recovered, failures = self._recover_process(failures)
             if not recovered:
                 return
             healthy_since = time.monotonic()
 
-    def _emit_bridge_fatal(self, *, reason: str, retries: int) -> None:
-        safe_reason = (
-            reason
-            if reason
-            in {
-                "auth_required",
-                "configuration",
-                "protocol",
-                "retry_exhausted",
-                "retry_disabled",
-                "device_state_lost",
-                "unknown",
-            }
-            else "unknown"
+    def _enqueue_probe_state(
+        self,
+        health: _BridgeHealth,
+        revision: int,
+        *,
+        attempt: int = 0,
+        next_retry_in: float = 0.0,
+    ) -> None:
+        state: dict[str, Any] = {
+            "connected": health.connected,
+            "e2eeConnected": health.e2ee_connected,
+        }
+        if not health.healthy:
+            state["reason"] = "network"
+        if health.native_reconnecting:
+            state.update(
+                nativeReconnecting=True,
+                attempt=attempt,
+                nextRetryIn=next_retry_in,
+            )
+        self._enqueue_event(
+            {"type": _BRIDGE_STATE_EVENT, "data": state}, probe_revision=revision
         )
+
+    def _emit_bridge_fatal(self, *, reason: str, retries: int) -> None:
+        safe_reason = _safe_fatal_reason(reason)
         self._enqueue_event(
             {
                 "type": "bridge_fatal",
@@ -282,6 +289,16 @@ class _BridgeProcess(_BridgeRPCProcess):
             }
         )
 
+    def _retire_current_generation(self) -> None:
+        try:
+            proc, generation = self._snapshot_process()
+        except BridgeError:
+            # The process already exited or close() owns shutdown.
+            return
+        # Keep RPCs blocked after the transaction even if termination fails.
+        self._taint_generation(proc, generation)
+        self._terminate_process(proc)
+
     def _recover_process(self, failures: int) -> tuple[bool, int]:
         """Replace and replay a generation while external RPC calls are gated."""
         try:
@@ -289,12 +306,7 @@ class _BridgeProcess(_BridgeRPCProcess):
         except BridgeError:
             return False, failures
         try:
-            try:
-                failed_proc, _ = self._snapshot_process()
-            except BridgeError:
-                failed_proc = None
-            if failed_proc is not None:
-                self._terminate_process(failed_proc)
+            self._retire_current_generation()
             self._enqueue_event(
                 {
                     "type": _BRIDGE_STATE_EVENT,
@@ -310,7 +322,7 @@ class _BridgeProcess(_BridgeRPCProcess):
                 self._emit_bridge_fatal(reason="device_state_lost", retries=failures)
                 return False, failures
 
-            while not self._stop_event.is_set():
+            while not self._stop_event.is_set() and self._terminal_reason is None:
                 failures += 1
                 if not self._recovery_retry_allowed(failures):
                     reason = (
@@ -332,13 +344,11 @@ class _BridgeProcess(_BridgeRPCProcess):
                     f"[{datetime.datetime.now()}] Bridge unavailable. "
                     f"Respawning in {backoff:.1f}s (attempt {failures})"
                 )
-                if self._stop_event.wait(backoff):
+                if self._stop_event.wait(backoff) or self._terminal_reason is not None:
                     return False, failures
 
-                spawned_proc: subprocess.Popen[bytes] | None = None
                 try:
-                    generation = self._spawn()
-                    spawned_proc, _ = self._snapshot_process()
+                    self._spawn()
                     if self._connect_cfg:
                         self.connect_client(
                             self._connect_cfg,
@@ -347,6 +357,9 @@ class _BridgeProcess(_BridgeRPCProcess):
                         )
                     else:
                         self._validate_contract()
+                    # connect_client can replace a timed-out process during
+                    # startup. Publish or retire the generation it left behind.
+                    proc, generation = self._snapshot_process()
                     self._enqueue_event(
                         {
                             "type": _BRIDGE_STATE_EVENT,
@@ -358,7 +371,9 @@ class _BridgeProcess(_BridgeRPCProcess):
                                 "generationRecovering": False,
                                 "generation": generation,
                             },
-                        }
+                        },
+                        origin=(proc, generation),
+                        require_live=True,
                     )
                     self._enqueue_event(
                         {
@@ -375,8 +390,7 @@ class _BridgeProcess(_BridgeRPCProcess):
                     )
                     return True, failures
                 except Exception as exc:  # noqa: BLE001
-                    if spawned_proc is not None:
-                        self._terminate_process(spawned_proc)
+                    self._retire_current_generation()
                     detail = (
                         _format_exception_chain(exc)
                         if self._log_stderr
@@ -384,7 +398,7 @@ class _BridgeProcess(_BridgeRPCProcess):
                     )
                     _safe_print(f"[{datetime.datetime.now()}] Respawn failed: {detail}")
                     reason = _classify_bridge_connection_error(exc)
-                    if reason in _TERMINAL_CONNECTION_ERRORS:
+                    if reason != "network":
                         self._emit_bridge_fatal(reason=reason, retries=failures)
                         return False, failures
             return False, failures

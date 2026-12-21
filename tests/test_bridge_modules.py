@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BRIDGE_MODULES = (
     "_bridge_redaction",
     "_bridge_errors",
+    "_bridge_event_queue",
     "_bridge_binary",
     "_bridge_process",
     "_bridge_watchdog",

@@ -26,6 +26,7 @@ import httpx
 from _core._utils import (
     formAll,
     mainRequests,
+    messaging_failure,
     parse_json_response,
     send_request_async,
 )
@@ -44,15 +45,18 @@ def _build_request(messageID: str, dataFB: dict[str, Any]) -> dict[str, Any]:
 def _parse_response(text: str) -> dict[str, Any]:
     try:
         payload = parse_json_response(text, strip_for_loop_prefix=True)
-    except (ValueError, TypeError) as error:
-        return {"error": 1, "messages": f"Phản hồi thu hồi không hợp lệ: {error}"}
-    if payload.get("error"):
-        return {
-            "error": 1,
-            "messages": payload.get("errorDescription")
-            or f"Facebook từ chối thu hồi tin nhắn: {payload['error']}",
-        }
-    return {"success": 1, "messages": "Thu hồi tin nhắn thành công."}
+    except (ValueError, TypeError) as exc:
+        return {"error": 1, "messages": f"Phản hồi thu hồi không hợp lệ: {exc}"}
+    failure = messaging_failure(payload)
+    if failure is None:
+        return {"success": 1, "messages": "Thu hồi tin nhắn thành công."}
+
+    message = failure.get("errorDescription")
+    if not isinstance(message, str) or not message.strip():
+        error = failure.get("error")
+        detail = f": {error}" if isinstance(error, (str, int)) and error else ""
+        message = f"Facebook từ chối thu hồi tin nhắn{detail}"
+    return {"error": 1, "messages": message}
 
 
 async def func(

@@ -9,6 +9,83 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+### Fixed (2.4.2)
+
+- Trong Docker, tài khoản `fbchat` đọc được checksum của Go bridge khi khởi động.
+  Docker bỏ qua thư mục `.tmp` trong cây Go bridge khi tạo build context.
+- Trên Windows, test bridge chạy fixture bằng trình thông dịch Python trực
+  tiếp để khi đóng bridge cũng dừng đúng tiến trình con của test.
+- Khai báo kiểu của payload kết nối MQTT để kiểm tra được với mypy 2.5.
+- Các lệnh gửi E2EE chạy đồng thời trên cùng một sender giữ riêng người nhận,
+  nội dung, thông tin trả lời và kết quả của từng lệnh.
+- `dataGetHome` và upload tệp chỉ bỏ dấu cách và tab ở hai đầu cookie.
+  Kho phiên đối chiếu cookie gốc trước khi ghi. Lỗi lấy trang chủ không
+  ghi cookie hay URL vào log.
+- `DownloadMedia` dùng proxy của từng tài khoản khi tải tệp thường qua Go bridge.
+- `createNote` và `deleteNote` từ chối chuỗi trắng hoặc sai kiểu.
+  `recreateNote` kiểm tra ID và nội dung mới trước khi xóa note cũ.
+  Nếu đã xóa và bước tạo báo lỗi, caller nhận được cờ `deleted=True`.
+- `FileSessionStorage` đọc được JSON UTF-8 có BOM. Khi không đọc được file
+  hoặc cấu hình không phải đối tượng JSON hợp lệ, `save()` và `clear()`
+  báo `SessionStorageError` và giữ nguyên file. Lỗi I/O khi ghi và thay
+  file cũng được trả về dưới dạng `SessionStorageError`.
+- Mỗi listener của bot có luồng riêng để các lệnh gửi và dừng không kẹt
+  khi số bot đạt giới hạn worker mặc định của asyncio.
+- Bridge chỉ xác nhận tin thường khi ACK khớp OTID và có ID tin nhắn.
+  Nếu thiếu ACK, kết quả là `unknown` và không tăng bộ đếm gửi thành công.
+  Lệnh gửi văn bản E2EE dành thời gian trả kết quả trước khi RPC hết hạn.
+- Mất kết nối kênh thường không xóa trạng thái E2EE. Bản tin chính thức
+  có thể thay bản tạm cùng ID một lần để lệnh không bị mất hoặc chạy lặp.
+- Webhook giữ token và khóa chống trùng khi từng có lần giao chưa rõ kết quả.
+  Worker Redis chỉ giữ chỗ token khi sẵn sàng, hoàn lại nếu chưa gửi và
+  giữ hạn gốc. Từng tài khoản có hàng đợi riêng, heartbeat chạy độc lập.
+  Nâng cả ingress và worker lên 2.4.2 để dùng cùng giao thức relay.
+- Worker Redis chết trong lúc giữ chỗ không còn làm mất token chưa tiêu.
+  Ingress xóa ID khi ngừng chờ và giới hạn hàng đợi relay theo `max_pending`
+  cho từng tài khoản. Lệnh đã đánh dấu gửi không được tự phát lại.
+- Lỗi trong `when` được chuyển đến `on_error`. Bot tiếp tục xét các route còn lại.
+- Hủy `get_message()` không lấy mất tin kế tiếp. Khi listener dừng, các lệnh
+  đang chờ tin được đánh thức. Timeout âm, `NaN` hoặc vô cực gây `ValueError`
+  trước khi lấy tin. MQTT chỉ làm mới sequence một lần khi tràn hàng đợi.
+  Lỗi lấy sequence cũ không còn ngắt lượt đồng bộ đã có token và sequence.
+- MQTT chỉ loại tin cũ nhất nếu hàng đợi vẫn đầy lúc chèn tin mới.
+  `get_message_blocking(block=True)` đang chờ sẽ trả `None` khi listener dừng,
+  kể cả khi listener khởi động lại ngay.
+- MQTT từ chối xác thực khi sửa tin hoặc đổi chủ đề sẽ chặn các lệnh tiếp
+  theo dùng chung `AccountTransport` cho đến khi cập nhật phiên.
+- Bot kiểm tra lease ngay trước khi ghi lệnh thay đổi trạng thái sang bridge.
+  Lệnh còn chờ của lượt chạy cũ không dùng lại được lease mới.
+- Sự kiện sửa tin E2EE mang JID cuộc trò chuyện và người gửi để `ctx.reply()`
+  trả lời đúng kênh. Watchdog dừng khi lỗi chưa rõ hoặc bridge cấm thử lại.
+  Nếu pipe không ghi được byte nào, watchdog có thể khởi động lại bridge
+  theo chính sách kết nối lại. Lệnh gửi bị gián đoạn không tự chạy lại.
+- Listener E2EE ghi nhận lỗi kết thúc ngay cả khi callback còn bận.
+  Các sự kiện đến sau lỗi không thể đẩy tín hiệu dừng khỏi hàng đợi.
+  Khi tràn, bridge giữ trạng thái phục hồi và chỉ loại event cũ nhất nếu
+  hàng đợi vẫn đầy tại thời điểm chèn event mới.
+- Sender E2EE độc lập kiểm tra phiên bản, tính năng và trạng thái từng kênh.
+  Hủy kết nối đang khởi tạo sẽ dọn bridge của đúng lượt chạy.
+- Bridge kiểm tra SHA-256 đã cấu hình mỗi lần khởi chạy. Cache chỉ được
+  thay bằng file đã xác minh. Thiếu checksum hoặc lỗi đọc sẽ giữ nguyên file cũ.
+- Webhook lấy lượt gửi trước khi giữ khóa chống trùng và cấp token trả lời.
+  Retry dừng trước khi chạm hạn token và không cấp lại token đã dùng.
+- Đăng nhập kiểm tra lỗi API và cookie cả sau 2FA. CLI tách điều kiện HTTP
+  khỏi cookie của bot và giữ phiên cũ nếu phiên mới chưa dùng được.
+- Khi Facebook bác token mới, transport báo thời gian chờ và chặn lệnh đang
+  đợi. Client HTTP do caller truyền vào giữ timeout của từng pha.
+- Xóa và lưu trữ bài của chính mình dùng đúng chủ bài. Các thao tác GraphQL,
+  thu hồi tin HTTP và quản trị nhóm kiểm tra lỗi trước khi báo thành công.
+- MQTT bỏ qua entry thread hỏng khi sequence hợp lệ và từ chối batch báo lỗi.
+- Khi đọc chi tiết nhóm, danh sách quản trị viên hoặc thành viên bị thiếu hay
+  `null` được tính là rỗng. Bản ghi thiếu ID không làm mất các bản ghi khác.
+  Tên nhóm và tên thành viên sai kiểu trả về `None` trong Python hoặc
+  `null` trong JSON. URL ảnh đại diện không hợp lệ trở thành `null` khi xuất.
+- Mẫu `/members` hiển thị `Chưa có tên` bên cạnh ID nếu thiếu tên. Tìm kiếm
+  chỉ so khớp với tên thật.
+- Ví dụ nêu rõ yêu cầu đăng công khai, sửa tham số tìm kiếm, lấy thông tin
+  và danh mục Marketplace. Mẫu webhook và bot ghi đủ cách cài đặt, tạo phiên
+  và cấp khóa.
+
 ## [2.4.1] - 2026-12-15
 
 ### Added
@@ -889,7 +966,8 @@ và phát hành các file tĩnh từ nhánh `main`.
 
 ---
 
-[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.1...HEAD
+[2.4.1]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.1
 [2.4.0]: https://github.com/m008v/fbchat-v2/compare/v2.3.6...v2.4.0
 [2.3.6]: https://github.com/m008v/fbchat-v2/compare/v2.3.5...v2.3.6
 [2.3.3]: https://github.com/m008v/fbchat-v2/compare/v2.3.2...v2.3.3

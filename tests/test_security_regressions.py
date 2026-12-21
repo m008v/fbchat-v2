@@ -158,32 +158,45 @@ def test_download_bridge_removes_partial_file_on_checksum_failure(
     assert not list(tmp_path.glob(".bridge.exe.*.download"))
 
 
+@pytest.mark.parametrize("fault", ["", "download", "replace"])
 def test_resolve_binary_replaces_tampered_managed_cache(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str
 ) -> None:
     target = tmp_path / "bridge.exe"
     target.write_bytes(b"tampered")
     replacement = b"verified replacement"
-    expected = hashlib.sha256(replacement).hexdigest()
-
+    _prepare_release(monkeypatch, replacement)
     monkeypatch.delenv("FBCHAT_E2EE_BIN", raising=False)
     monkeypatch.setattr(e2ee, "_default_binary_path", lambda: target)
     monkeypatch.setattr(e2ee, "_is_source_checkout", lambda: False)
-    monkeypatch.setattr(
-        e2ee,
-        "_verify_managed_binary",
-        lambda path: (_ for _ in ()).throw(RuntimeError("tampered")),
+    if fault == "download":
+        monkeypatch.setattr(
+            e2ee.httpx,
+            "stream",
+            lambda method, url, **kwargs: _StreamResponse(b"corrupt", url),
+        )
+
+    replace = Path.replace
+    attempts = []
+
+    def checked_replace(path: Path, destination: Path) -> Path:
+        attempts.append((destination, path.read_bytes(), target.read_bytes()))
+        if fault == "replace":
+            raise PermissionError("cache in use")
+        return replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", checked_replace)
+    if fault:
+        with pytest.raises(FileNotFoundError):
+            e2ee._resolve_binary()
+        assert target.read_bytes() == b"tampered"
+    else:
+        assert e2ee._resolve_binary() == target
+        assert target.read_bytes() == replacement
+    assert attempts == (
+        [] if fault == "download" else [(target, replacement, b"tampered")]
     )
-
-    def replace_cache(path: Path) -> None:
-        assert not path.exists()
-        path.write_bytes(replacement)
-
-    monkeypatch.setattr(e2ee, "_download_bridge", replace_cache)
-
-    assert e2ee._resolve_binary() == target
-    assert target.read_bytes() == replacement
-    assert expected == hashlib.sha256(target.read_bytes()).hexdigest()
+    assert not list(tmp_path.glob(".bridge.exe.*.download"))
 
 
 def test_resolve_binary_rejects_stale_source_build(

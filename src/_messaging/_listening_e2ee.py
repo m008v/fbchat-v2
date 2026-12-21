@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import hashlib
+import json
 import subprocess  # noqa: F401 - giữ module attribute cho test monkeypatch
 import sys
 import threading
@@ -83,8 +84,13 @@ from _messaging._bridge_errors import (  # noqa: F401
     _MESSAGE_SEND_METHODS,
     _SAFE_BRIDGE_FAILURE_CODES,
     _TERMINAL_CONNECTION_ERRORS,
+    _bridge_failure_reason,
     _classify_bridge_connection_error,
+    _safe_failure_code,
+    _safe_fatal_reason,
+    _terminal_event_reason,
 )
+from _messaging._bridge_event_queue import _BridgeEventQueue, _ready_flag
 from _messaging._bridge_process import (  # noqa: F401
     _BridgeRPCProcess,
     _WriteRequest,
@@ -106,6 +112,7 @@ from _messaging._reconnect import (
     ConnectionStateTracker,
     ReconnectPolicy,
     finish_listener_worker,
+    run_listener_worker,
 )
 
 if TYPE_CHECKING:
@@ -114,6 +121,18 @@ if TYPE_CHECKING:
 
 _THIS_MODULE = sys.modules[__name__]
 _REQUIRED_COOKIES = ("c_user", "xs", "datr", "fr")
+
+
+def _bridge_cookies(raw: str) -> dict[str, str]:
+    """Validate the same cookie requirements for the CLI and the bridge."""
+    cookies = parse_cookie_string(raw)
+    missing = [name for name in _REQUIRED_COOKIES if not cookies.get(name)]
+    if missing:
+        raise ValueError(
+            f"Thiếu cookie bắt buộc cho E2EE bridge: {', '.join(missing)}."
+        )
+    keep = {*_REQUIRED_COOKIES, "sb", "wd", "presence"}
+    return {key: value for key, value in cookies.items() if key in keep}
 
 
 # ---------------------------------------------------------------------------
@@ -272,8 +291,12 @@ class listeningE2EEEvent:
         self._connected = threading.Event()
         self._e2ee_connected = threading.Event()
         self._startup_error: BaseException | None = None
+        self._terminal_reason: str | None = None
         self._connection_tracker = ConnectionStateTracker(on_connection_state)
-        self._recent_message_keys: OrderedDict[str, float] = OrderedDict()
+        # Chỉ bản upsert tạm cần giữ thêm dấu băm nội dung để so với insert.
+        self._recent_message_keys: OrderedDict[bytes, tuple[float, bytes | None]] = (
+            OrderedDict()
+        )
 
         self.bodyResults = self._fresh_body()
         self.e2eeBodyResults: dict[str, Any] = {"chatJid": None, "senderJid": None}
@@ -306,11 +329,20 @@ class listeningE2EEEvent:
 
     @property
     def connection_state(self) -> str:
-        return str(self._connection_tracker.snapshot()["state"])
+        return str(self.connection_status["state"])
 
     @property
     def connection_status(self) -> dict[str, Any]:
-        return self._connection_tracker.snapshot()
+        status = self._connection_tracker.snapshot()
+        reason = self._terminal_reason
+        if reason is not None and not self._stop.is_set():
+            status.update(
+                state="auth_required" if reason == "auth_required" else "fatal",
+                reason=reason,
+                attempt=0,
+                next_retry_in=0.0,
+            )
+        return status
 
     def set_connection_state_callback(
         self, callback: Callable[[dict[str, Any]], None] | None
@@ -324,6 +356,12 @@ class listeningE2EEEvent:
         attempt: int = 0,
         next_retry_in: float = 0.0,
     ) -> None:
+        if (
+            self._terminal_reason is not None
+            and state != "stopped"
+            and reason != self._terminal_reason
+        ):
+            return
         self._connection_tracker.update(
             state,
             reason=reason,
@@ -331,8 +369,16 @@ class listeningE2EEEvent:
             next_retry_in=next_retry_in,
         )
         if self._metrics is not None:
-            status = self._connection_tracker.snapshot()
+            status = self.connection_status
             self._metrics._connection_changed(status["state"], status["attempt"])
+            # Hook có thể đã nhường luồng đúng lúc stop hoặc lỗi terminal.
+            # Không để lần ghi cũ làm MessengerBot.ready bật lại.
+            if self._terminal_reason is not None or self._stop.is_set():
+                current = self.connection_status
+                if current != status:
+                    self._metrics._connection_changed(
+                        current["state"], current["attempt"]
+                    )
 
     def get_last_seq_id(self):
         self.lastSeqID = self.fbt.get("last_seq_id")
@@ -374,15 +420,7 @@ class listeningE2EEEvent:
 
     # ------------------------------------------------------------------
     def _build_cookie_dict(self) -> dict[str, str]:
-        cks = parse_cookie_string(self.dataFB["cookieFacebook"])
-        missing = [c for c in _REQUIRED_COOKIES if c not in cks]
-        if missing:
-            raise ValueError(
-                f"Thiếu cookie bắt buộc cho E2EE bridge: {missing}. "
-                f"Cookie hiện có: {list(cks)}"
-            )
-        keep = {"c_user", "xs", "datr", "fr", "sb", "wd", "presence"}
-        return {k: v for k, v in cks.items() if k in keep}
+        return _bridge_cookies(self.dataFB["cookieFacebook"])
 
     # ------------------------------------------------------------------
     def _claim_run(
@@ -427,6 +465,34 @@ class listeningE2EEEvent:
             next_retry_in=delay,
         )
 
+    def _latch_terminal(self, reason: str) -> None:
+        # Reader hoặc watchdog chỉ xóa readiness và báo trạng thái ngay.
+        # Callback của ứng dụng vẫn chạy trong poll loop.
+        with self._lifecycle_lock:
+            if self._stop.is_set():
+                return
+            self._terminal_reason = reason
+            self._connected.clear()
+            self._e2ee_connected.clear()
+            if self._metrics is not None:
+                self._metrics._connection_changed(self.connection_state)
+
+    def _set_ready_flags(
+        self, *, regular: bool | None = None, e2ee: bool | None = None
+    ) -> bool:
+        with self._lifecycle_lock:
+            if self._stop.is_set() or self._terminal_reason is not None:
+                return False
+            for flag, value in (
+                (self._connected, regular),
+                (self._e2ee_connected, e2ee),
+            ):
+                if value is True:
+                    flag.set()
+                elif value is False:
+                    flag.clear()
+            return True
+
     def connect_mqtt_blocking(
         self,
         *,
@@ -463,6 +529,7 @@ class listeningE2EEEvent:
                 bridge._account_transport = transport
             bridge._metrics = self._metrics
             bridge._send_permitted = self._send_permitted
+            bridge._on_terminal = self._latch_terminal
             with self._lifecycle_lock:
                 if self._stop.is_set():
                     raise BridgeError("listener stopped during bridge startup")
@@ -490,15 +557,16 @@ class listeningE2EEEvent:
             with self._lifecycle_lock:
                 if self._bridge is not bridge or self._stop.is_set():
                     raise BridgeError("listener stopped during bridge startup")
-                self._connected.set()
-                if self.enable_e2ee:
-                    self._e2ee_connected.set()
+                if self._terminal_reason is None:
+                    self._connected.set()
+                    if self.enable_e2ee:
+                        self._e2ee_connected.set()
                 self._startup_done.set()
-            self._update_connection_state("connected")
-
-            _safe_print(f"[{datetime.datetime.now()}] Bridge login succeeded")
-            if self.enable_e2ee:
-                _safe_print(f"[{datetime.datetime.now()}] E2EE connected")
+            if self._terminal_reason is None:
+                self._update_connection_state("connected")
+                _safe_print(f"[{datetime.datetime.now()}] Bridge login succeeded")
+                if self.enable_e2ee:
+                    _safe_print(f"[{datetime.datetime.now()}] E2EE connected")
 
             self._poll_loop(bridge)
         except BaseException as exc:
@@ -507,7 +575,7 @@ class listeningE2EEEvent:
             self._e2ee_connected.clear()
             self._startup_done.set()
             if not self._stop.is_set():
-                reason = _classify_bridge_connection_error(exc)
+                reason = self._terminal_reason or _classify_bridge_connection_error(exc)
                 self._update_connection_state(
                     "auth_required" if reason == "auth_required" else "fatal",
                     reason=reason,
@@ -525,12 +593,8 @@ class listeningE2EEEvent:
         """
         cancelled = threading.Event()
         claimed = threading.Event()
-        worker = asyncio.create_task(
-            asyncio.to_thread(
-                self.connect_mqtt_blocking,
-                _cancelled=cancelled,
-                _claimed=claimed,
-            )
+        worker = run_listener_worker(
+            lambda: self.connect_mqtt_blocking(_cancelled=cancelled, _claimed=claimed)
         )
         try:
             await asyncio.shield(worker)
@@ -545,15 +609,15 @@ class listeningE2EEEvent:
         self._stop_listener(preserve_state=False)
 
     def _stop_listener(self, *, preserve_state: bool) -> None:
-        self._stop.set()
-        self._startup_done.set()
-        self._connected.clear()
-        self._e2ee_connected.clear()
-        if not preserve_state:
-            self._update_connection_state("stopped", reason="stopped")
         with self._lifecycle_lock:
+            self._stop.set()
+            self._startup_done.set()
+            self._connected.clear()
+            self._e2ee_connected.clear()
             bridge = self._bridge
             self._bridge = None
+        if not preserve_state:
+            self._update_connection_state("stopped", reason="stopped")
         if bridge is not None:
             bridge.close()
 
@@ -570,14 +634,21 @@ class listeningE2EEEvent:
         if bridge is None:
             raise BridgeError("bridge process is not available")
 
+        read_event = (
+            bridge.events.get_for_listener
+            if isinstance(bridge.events, _BridgeEventQueue)
+            else bridge.events.get
+        )
         generation_recovering = False
         try:
             while not self._stop.is_set():
                 try:
-                    evt = bridge.events.get(timeout=1.0)
+                    evt = read_event(timeout=1.0)
                 except Empty:
                     continue
 
+                if self._stop.is_set():
+                    return
                 event_type = evt.get("type")
                 if event_type == _BRIDGE_STATE_EVENT:
                     state = evt.get("data") or {}
@@ -585,20 +656,21 @@ class listeningE2EEEvent:
                         generation_recovering = True
                     elif state.get("generationRecovering") is False:
                         generation_recovering = False
-                    if state.get("connected") is True:
-                        self._connected.set()
-                    else:
-                        self._connected.clear()
-                    if state.get("e2eeConnected") is True:
-                        self._e2ee_connected.set()
-                    else:
-                        self._e2ee_connected.clear()
+                    elif generation_recovering:
+                        # Probe cũ không thể xác nhận handshake của generation mới.
+                        continue
+                    if not self._set_ready_flags(
+                        regular=_ready_flag(state.get("connected")),
+                        e2ee=_ready_flag(state.get("e2eeConnected")),
+                    ):
+                        continue
                     all_ready = self._connected.is_set() and (
                         not self.enable_e2ee or self._e2ee_connected.is_set()
                     )
                     if all_ready:
                         generation_recovering = False
-                        self._update_connection_state("connected")
+                        if self.connection_state != "connected":
+                            self._update_connection_state("connected")
                     else:
                         reason = state.get("reason")
                         safe_reason = (
@@ -621,7 +693,8 @@ class listeningE2EEEvent:
                                 if safe_reason == "auth_required"
                                 else (
                                     "fatal"
-                                    if safe_reason in {"configuration", "protocol"}
+                                    if safe_reason
+                                    in {"configuration", "protocol", "unknown"}
                                     else "reconnecting"
                                 )
                             ),
@@ -642,25 +715,13 @@ class listeningE2EEEvent:
                 if event_type == "bridge_fatal":
                     self._connected.clear()
                     self._e2ee_connected.clear()
-                    raw_reason = evt.get("reason")
-                    reason = (
-                        raw_reason
-                        if raw_reason
-                        in {
-                            "auth_required",
-                            "configuration",
-                            "protocol",
-                            "retry_exhausted",
-                            "retry_disabled",
-                            "device_state_lost",
-                            "unknown",
-                        }
-                        else "unknown"
-                    )
+                    reason = _safe_fatal_reason(evt.get("reason"))
                     self._update_connection_state(
                         "auth_required" if reason == "auth_required" else "fatal",
                         reason=reason,
                     )
+                    if self._stop.is_set():
+                        return
                     detail = (
                         _redact_bridge_text(evt.get("error"))
                         if self.debug_errors
@@ -671,7 +732,9 @@ class listeningE2EEEvent:
                         raise BridgeError("bridge authentication is required")
                     if reason == "device_state_lost":
                         raise BridgeError("bridge memory-only device state was lost")
-                    raise BridgeError("bridge watchdog exhausted its retry budget")
+                    if reason == "retry_exhausted":
+                        raise BridgeError("bridge watchdog exhausted its retry budget")
+                    raise BridgeError(f"bridge watchdog stopped ({reason})")
 
                 terminal_error: BridgeError | None = None
                 if event_type == "closed":
@@ -680,13 +743,13 @@ class listeningE2EEEvent:
                     generation_recovering = True
                     self._update_connection_state("reconnecting", reason="network")
                 elif event_type in {"ready", "reconnected"}:
-                    if not generation_recovering:
-                        self._connected.set()
+                    if not generation_recovering and self._set_ready_flags(
+                        regular=True
+                    ):
                         if not self.enable_e2ee or self._e2ee_connected.is_set():
                             self._update_connection_state("connected")
                 elif event_type == "e2eeConnected":
-                    if not generation_recovering:
-                        self._e2ee_connected.set()
+                    if not generation_recovering and self._set_ready_flags(e2ee=True):
                         if self._connected.is_set():
                             self._update_connection_state("connected")
                 elif event_type == "disconnected":
@@ -695,48 +758,29 @@ class listeningE2EEEvent:
                         self._e2ee_connected.clear()
                     else:
                         self._connected.clear()
-                        self._e2ee_connected.clear()
-                    failure_code = data.get("failureCode")
-                    reason = (
-                        _FAILURE_CLASS_BY_CODE.get(failure_code, "unknown")
-                        if isinstance(failure_code, str)
-                        else "unknown"
-                    )
-                    if reason == "unknown" and data.get("retryable") is True:
-                        reason = "network"
-                    if (
-                        data.get("permanent") is True
-                        or reason in _TERMINAL_CONNECTION_ERRORS
-                    ):
+                    reason = _terminal_event_reason(evt, self.reconnect_policy)
+                    if reason is not None:
                         self._update_connection_state(
                             "auth_required" if reason == "auth_required" else "fatal",
                             reason=reason,
                         )
-                        terminal_error = BridgeError(
-                            "bridge authentication is required"
-                            if reason == "auth_required"
-                            else f"bridge connection failed ({reason})"
-                        )
-                    else:
-                        if not self.reconnect_policy.allows(1):
-                            terminal_reason = (
-                                "retry_disabled"
-                                if not self.reconnect_policy.enabled
-                                else "retry_exhausted"
-                            )
-                            self._update_connection_state(
-                                "fatal", reason=terminal_reason
-                            )
+                        if reason in {"retry_disabled", "retry_exhausted"}:
                             terminal_error = BridgeError(
                                 "bridge reconnect policy does not allow a retry"
                             )
                         else:
-                            self._update_connection_state(
-                                "reconnecting",
-                                reason="network" if reason == "unknown" else reason,
-                                attempt=1,
-                                next_retry_in=self.reconnect_policy.delay(1),
+                            terminal_error = BridgeError(
+                                "bridge authentication is required"
+                                if reason == "auth_required"
+                                else f"bridge connection failed ({reason})"
                             )
+                    else:
+                        self._update_connection_state(
+                            "reconnecting",
+                            reason="network",
+                            attempt=1,
+                            next_retry_in=self.reconnect_policy.delay(1),
+                        )
                 elif event_type == "potential_message_gap":
                     self._update_connection_state(
                         self.connection_state,
@@ -757,10 +801,11 @@ class listeningE2EEEvent:
         etype = evt.get("type")
         data = evt.get("data") or {}
 
-        if etype in {"message", "e2eeMessage"} and self._is_duplicate_message(data):
-            return
-        if etype in {"message", "e2eeMessage"} and self._metrics is not None:
-            self._metrics._received_message()
+        if etype in {"message", "e2eeMessage"}:
+            if self._is_duplicate_message(data, regular=etype == "message"):
+                return
+            if self._metrics is not None:
+                self._metrics._received_message()
 
         if etype == "message":
             self._populate_regular(data)
@@ -796,27 +841,50 @@ class listeningE2EEEvent:
                     f"{type(exc).__name__} ({detail})"
                 )
 
-    def _is_duplicate_message(self, data: dict[str, Any]) -> bool:
+    def _is_duplicate_message(self, data: dict[str, Any], *, regular: bool) -> bool:
         message_id = data.get("id")
         if not isinstance(message_id, (str, int)) or isinstance(message_id, bool):
             return False
         if isinstance(message_id, str) and not message_id:
             return False
         encoded = str(message_id).encode("utf-8", errors="strict")
-        key = hashlib.sha256(encoded).hexdigest()
+        key = hashlib.sha256(encoded).digest()
         now = time.monotonic()
         cutoff = now - self._RECENT_MESSAGE_TTL
         while self._recent_message_keys:
-            _, seen_at = next(iter(self._recent_message_keys.items()))
+            seen_at, _ = next(iter(self._recent_message_keys.values()))
             if seen_at >= cutoff:
                 break
             self._recent_message_keys.popitem(last=False)
-        if key in self._recent_message_keys:
-            return True
-        self._recent_message_keys[key] = now
+        previous = self._recent_message_keys.get(key)
+        upsert = regular and data.get("isStandaloneUpsert") is True
+        if previous is not None:
+            first_seen, provisional = previous
+            if provisional is None or upsert or not regular:
+                return True
+            # Chỉ insert đầu tiên có thể thay upsert, kể cả khi nội dung giống nhau.
+            if provisional == self._message_content_digest(data):
+                self._recent_message_keys[key] = (first_seen, None)
+                return True
+            self._recent_message_keys.move_to_end(key)
+        digest = self._message_content_digest(data) if upsert else None
+        self._recent_message_keys[key] = (now, digest)
         while len(self._recent_message_keys) > self._MAX_RECENT_MESSAGE_KEYS:
             self._recent_message_keys.popitem(last=False)
         return False
+
+    @staticmethod
+    def _message_content_digest(data: dict[str, Any]) -> bytes:
+        # Insert có thể bổ sung ảnh hoặc tin được trả lời dù chữ giữ nguyên.
+        content = (
+            data.get("text") or "",
+            data.get("attachments") or [],
+            data.get("replyTo"),
+        )
+        digest = hashlib.sha256()
+        for chunk in json.JSONEncoder(sort_keys=True).iterencode(content):
+            digest.update(chunk.encode("utf-8"))
+        return digest.digest()
 
     def _populate_regular(self, msg: dict[str, Any]) -> None:
         body = self._fresh_body()

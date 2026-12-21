@@ -41,7 +41,7 @@ def _build_form(
         others = phần còn lại, những bài viết của người khác, hoặc bài viết share từ người khác
     """
     if typePost == "my_post":
-        postID_Params = f"S:_I1054626957723036:{postID}"
+        postID_Params = f"S:_I{dataFB['FacebookID']}:{postID}"
     else:
         postID_Params = f"S:_I{dataFB['FacebookID']}:{postID}:{postID}"
     PostID_Base64 = base64.b64encode(postID_Params.encode()).decode()
