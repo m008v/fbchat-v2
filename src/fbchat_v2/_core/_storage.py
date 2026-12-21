@@ -58,20 +58,25 @@ class FileSessionStorage(SessionStorage):
         self.filepath = Path(filepath)
         self.key = key
 
-    def _read_data(self) -> dict[str, Any] | None:
-        if not self.filepath.exists():
-            return None
+    def _read_data(self) -> dict[str, Any]:
+        """Chỉ khởi tạo cấu hình trống khi file chưa tồn tại."""
         try:
-            with self.filepath.open("r", encoding="utf-8") as file_handle:
+            with self.filepath.open("r", encoding="utf-8-sig") as file_handle:
                 data = json.load(file_handle)
-        except (json.JSONDecodeError, OSError):
-            return None
-        return data if isinstance(data, dict) else None
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            raise SessionStorageError("Không đọc được file cấu hình phiên.") from None
+        except (ValueError, RecursionError):
+            raise SessionStorageError("File cấu hình phiên sai định dạng.") from None
+        if not isinstance(data, dict):
+            raise SessionStorageError("Cấu hình phiên phải là một đối tượng JSON.")
+        return data
 
     def _write_data(self, data: dict[str, Any]) -> None:
-        self.filepath.parent.mkdir(parents=True, exist_ok=True)
         temporary_path: Path | None = None
         try:
+            self.filepath.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
                 mode="w",
                 encoding="utf-8",
@@ -87,27 +92,35 @@ class FileSessionStorage(SessionStorage):
                 os.fsync(file_handle.fileno())
             set_private_file_permissions(temporary_path)
             os.replace(temporary_path, self.filepath)
+            temporary_path = None
+        except OSError:
+            raise SessionStorageError("Không ghi được file cấu hình phiên.") from None
         finally:
-            if temporary_path is not None and temporary_path.exists():
-                temporary_path.unlink(missing_ok=True)
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    raise SessionStorageError(
+                        "Không ghi được cấu hình phiên và không xóa được file tạm."
+                    ) from None
 
     def load(self) -> str | None:
-        data = self._read_data()
-        if data is None:
+        try:
+            value = self._read_data().get(self.key)
+        except SessionStorageError:
             return None
-        value = data.get(self.key)
         return value if isinstance(value, str) and value else None
 
     def save(self, cookies: str) -> None:
         if not isinstance(cookies, str) or not cookies.strip():
             raise ValueError("Cookie lưu vào storage phải là chuỗi không rỗng.")
-        data = self._read_data() or {}
+        data = self._read_data()
         data[self.key] = cookies
         self._write_data(data)
 
     def clear(self) -> None:
         data = self._read_data()
-        if data is None or self.key not in data:
+        if self.key not in data:
             return
         del data[self.key]
         self._write_data(data)

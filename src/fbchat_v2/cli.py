@@ -25,6 +25,7 @@ from ._core._storage import SessionStorageError
 from ._core._traffic import TransportError
 from ._core._transport import AccountTransport
 from ._messaging import _listening_e2ee as bridge
+from ._messaging._bridge_binary import BridgeChecksumMismatch
 
 _META_URL = "https://www.facebook.com/"
 
@@ -45,6 +46,18 @@ def _verify_binary(path: Path, source: str) -> None:
         raise CLIError("Go bridge thiếu quyền thực thi.")
 
 
+def _cached_bridge_is_valid(target: Path) -> bool:
+    try:
+        target.stat()
+    except FileNotFoundError:
+        return False
+    try:
+        bridge._verify_managed_binary(target)
+    except BridgeChecksumMismatch:
+        return False
+    return True
+
+
 def _install_bridge(_: argparse.Namespace) -> int:
     override = os.environ.get("FBCHAT_E2EE_BIN")
     try:
@@ -55,15 +68,9 @@ def _install_bridge(_: argparse.Namespace) -> int:
             return 0
 
         target = bridge._bridge_cache_path()
-        if target.is_file():
-            try:
-                bridge._verify_managed_binary(target)
-            except RuntimeError:
-                # Giữ file hiện tại đến khi đã tải và xác thực đủ file thay thế.
-                pass
-            else:
-                print(f"Go bridge đã có và khớp SHA-256 tại {target}")
-                return 0
+        if _cached_bridge_is_valid(target):
+            print(f"Go bridge đã có và khớp SHA-256 tại {target}")
+            return 0
         bridge._download_bridge(target, verify_manifest=True)
     except RuntimeError as error:
         raise CLIError(str(error)) from None
@@ -108,7 +115,7 @@ async def _check_meta(proxy: str | None) -> bool:
 
 
 async def _check_session(network_ok: bool, proxy: str | None) -> bool:
-    label = "Phiên Facebook"
+    label = "Phiên Facebook (HTTP)"
     try:
         cookies = open_session_storage().load()
     except (SessionStorageError, ValueError) as error:
@@ -132,7 +139,12 @@ async def _check_session(network_ok: bool, proxy: str | None) -> bool:
         return _report(
             False, label, "Meta chưa trả phiên hợp lệ. Kiểm tra lại đăng nhập."
         )
-    return _report(True, label, "Meta xác nhận phiên còn dùng được.")
+    _report(True, label, "Meta xác nhận phiên còn dùng được.")
+    try:
+        bridge._bridge_cookies(session["cookieFacebook"])
+    except ValueError as error:
+        return _report(False, "Cookie cho bot mẫu", f"{error} Chạy lại fbchat login.")
+    return _report(True, "Cookie cho bot mẫu", "Đủ cookie cần thiết cho Go bridge.")
 
 
 async def _doctor_checks() -> int:
@@ -184,6 +196,10 @@ async def _login_and_save(username: str, password: str) -> Path:
         session = await dataGetHome(cookies)
     if session is None:
         raise CLIError("Không xác minh được phiên mới với Facebook.")
+    try:
+        bridge._bridge_cookies(session["cookieFacebook"])
+    except ValueError as error:
+        raise CLIError(f"Chưa lưu phiên cho bot mẫu. {error}") from None
     storage = open_session_storage(create_key=True)
     await storage.asave_session(session)
     return storage.filepath

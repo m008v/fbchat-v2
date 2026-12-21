@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 
 from fbchat_v2._core._utils import formAll, post_form_json_async
+from fbchat_v2._features._facebook._mutation import mutation_node
 
 _URL = "https://www.facebook.com/api/graphql/"
 _DOC_ID = 8752443744796374
@@ -33,12 +34,8 @@ def _build_form(dataFB: dict[str, Any], friendID: str) -> dict[str, Any]:
 
 
 def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:
-    errors = payload.get("errors") or []
-    message = (
-        errors[0].get("message") if errors and isinstance(errors[0], dict) else None
-    )
-    data = payload.get("data")
-    if errors or not isinstance(data, dict) or not data or _has_failed_success(data):
+    node, message = mutation_node(payload, "friend_remove")
+    if node.get("success") is not True or _has_failed_success(payload.get("data")):
         return {
             "error": 1,
             "messages": message or "Facebook không phản hồi hợp lệ.",
@@ -46,13 +43,16 @@ def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:
     return {"success": 1, "messages": "Xóa bạn bè thành công!"}
 
 
-def _has_failed_success(value: Any) -> bool:
-    if isinstance(value, dict):
-        if "success" in value and not value["success"]:
-            return True
-        return any(_has_failed_success(item) for item in value.values())
-    if isinstance(value, list):
-        return any(_has_failed_success(item) for item in value)
+def _has_failed_success(value: object) -> bool:
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if "success" in item and not item["success"]:
+                return True
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
     return False
 
 

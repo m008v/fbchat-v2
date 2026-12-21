@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 
 from fbchat_v2._core._utils import formAll, post_form_json, post_form_json_async
+from fbchat_v2._features._facebook._mutation import has_id, mutation_node
 
 _URL = "https://www.facebook.com/api/graphql/"
 _CREATE_DOC_ID = 5033081016747999
@@ -188,20 +189,21 @@ def _build_create_form(
 
 
 def _parse_create_result(payload: dict[str, Any]) -> dict[str, Any]:
-    try:
-        story = payload["data"]["marketplace_listing_create"]["listing"]["story"]
-        return {
-            "success": 1,
-            "messages": "Tạo bài bán hàng thành công!",
-            "data": {"url": story["url"], "id": story["id"]},
-        }
-    except (KeyError, TypeError):
+    node, message = mutation_node(payload, "marketplace_listing_create")
+    listing = node.get("listing")
+    story = listing.get("story") if isinstance(listing, dict) else None
+    url = story.get("url") if isinstance(story, dict) else None
+    story_id = story.get("id") if isinstance(story, dict) else None
+    if not isinstance(url, str) or not url.strip() or not has_id(story_id):
         return {
             "error": 1,
-            "messages": _error_message(
-                payload, "Facebook không trả về bài bán hàng đã tạo."
-            ),
+            "messages": message or "Facebook không trả về bài bán hàng đã tạo.",
         }
+    return {
+        "success": 1,
+        "messages": "Tạo bài bán hàng thành công!",
+        "data": {"url": url, "id": story_id},
+    }
 
 
 def _build_detail_form(

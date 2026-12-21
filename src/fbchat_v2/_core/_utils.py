@@ -156,7 +156,6 @@ def mainRequests(
 ) -> dict[str, Any]:
     return {
         "headers": Headers(dataForm, "www.facebook.com"),
-        "timeout": 60,
         "url": urlRequests,
         "data": dataForm,
         "cookies": parse_cookie_string(setCookies),
@@ -207,6 +206,20 @@ def parse_json_response(
     if not isinstance(parsed, dict):
         raise ValueError("Facebook trả về JSON không phải object.")
     return parsed
+
+
+def messaging_failure(response: dict[str, Any]) -> dict[str, Any] | None:
+    """Tìm lỗi tường minh của API /messaging/ ở gốc hoặc trong payload."""
+    failure = None
+    for item in (response, response.get("payload")):
+        if not isinstance(item, dict):
+            continue
+        # Ưu tiên mã lỗi cụ thể kể cả khi cấp ngoài chỉ báo success=false.
+        if item.get("error"):
+            return item
+        if item.get("errors") or item.get("success") is False:
+            failure = item
+    return failure
 
 
 def post_form_json(

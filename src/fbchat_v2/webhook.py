@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterable
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 import hmac
 import json
 import logging
@@ -26,6 +28,9 @@ from ._messaging._webhook_store import (
     WebhookStoreUnavailableError,
     _InMemoryReplyStore,
     _RedisReplyStore,
+    _RelayJob,
+    _finish_cleanup,
+    _wait_io,
     parse_webhook_retry_after,
 )
 
@@ -51,6 +56,16 @@ _MAX_PENDING = 1024
 _MAX_TEXT = 4096
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{32}")
 _NAMESPACE_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,47}")
+
+
+@dataclass
+class _Delivery:
+    delivery_id: str
+    expires_at: float
+    token: str | None = field(default=None, repr=False)
+    received_response: bool = False
+    accepted: bool = False
+    uncertain: bool = False
 
 
 def sign_webhook(
@@ -208,6 +223,7 @@ class WebhookAdapter:
                 token_ttl=token_ttl,
                 redis_timeout=float(redis_timeout),
                 relay_timeout=float(relay_timeout),
+                max_pending=max_pending,
             )
             if effective_redis is not None
             else None
@@ -216,6 +232,7 @@ class WebhookAdapter:
         self._owned_client: httpx.AsyncClient | None = None
         self._forward_semaphore: asyncio.Semaphore | None = None
         self._relay_task: asyncio.Task[None] | None = None
+        self._reply_locks = {name: asyncio.Lock() for name in bots}
         self._attached_apps: set[int] = set()
         self._registered_bots = False
 
@@ -267,6 +284,8 @@ class WebhookAdapter:
             self._relay_task = asyncio.create_task(self._relay_loop())
 
     async def _close(self) -> None:
+        # Ngừng nhận việc ngay cả khi BLPOP trả về đúng lúc task bị hủy.
+        self._client = None
         relay_task = self._relay_task
         self._relay_task = None
         if relay_task is not None:
@@ -284,7 +303,6 @@ class WebhookAdapter:
 
         owned_client = self._owned_client
         self._owned_client = None
-        self._client = None
         self._forward_semaphore = None
         self._memory_store.clear()
         if owned_client is not None:
@@ -297,71 +315,202 @@ class WebhookAdapter:
         finally:
             await self._close()
 
-    async def _relay_loop(self) -> None:
+    async def _presence_loop(self) -> None:
         assert self._redis_store is not None
         while self._client is not None:
-            ready_map = {name: bot.ready for name, bot in self._bots.items()}
             try:
-                await self._redis_store.refresh_presence(ready_map)
+                await self._redis_store.refresh_presence(
+                    {name: bot.ready for name, bot in self._bots.items()}
+                )
             except WebhookStoreUnavailableError:
-                await asyncio.sleep(0.2)
-                continue
+                _LOGGER.warning("Webhook worker presence refresh failed")
+            await asyncio.sleep(0.2)
 
-            ready_names = [name for name, is_ready in ready_map.items() if is_ready]
-            if not ready_names:
-                await asyncio.sleep(0.2)
-                continue
+    async def _relay_loop(self) -> None:
+        assert self._redis_store is not None
+        heartbeat = asyncio.create_task(self._presence_loop())
+        running: dict[str, asyncio.Task[None]] = {}
+        order = list(self._bots)
+        try:
+            while self._client is not None:
+                for name, task in list(running.items()):
+                    if task.done():
+                        del running[name]
+                        if not task.cancelled():
+                            task.result()
 
-            try:
-                job = await self._redis_store.pop_relay_job(ready_names)
-            except WebhookStoreUnavailableError:
-                await asyncio.sleep(0.2)
-                continue
+                # Giữ các lệnh kế tiếp của tài khoản bận trong FIFO Redis.
+                ready = [
+                    name
+                    for name in order
+                    if name not in running and self._bots[name].ready
+                ]
+                if not ready or len(running) >= self._retry_policy.max_concurrency:
+                    if running:
+                        await asyncio.wait(
+                            running.values(),
+                            timeout=0.2,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    else:
+                        await asyncio.sleep(0.2)
+                    continue
+                try:
+                    job = await self._redis_store.pop_relay_job(
+                        ready, busy=bool(running)
+                    )
+                except WebhookStoreUnavailableError:
+                    await asyncio.sleep(0.2)
+                    continue
+                if job is not None and self._client is not None:
+                    # BLPOP ưu tiên khóa đầu, luân phiên để tài khoản bận
+                    # không chiếm mọi lượt khi có nhiều bot hơn chỗ trống.
+                    order.remove(job.account)
+                    order.append(job.account)
+                    running[job.account] = asyncio.create_task(self._run_relay_job(job))
+        finally:
+            tasks = [heartbeat, *running.values()]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-            if job is None:
-                continue
-
-            request_id, message, text = job
-            bot = self._bots.get(message.account)
-            if bot is None or not bot.ready:
-                await self._redis_store.push_relay_result(request_id, 503, "not_ready")
-                continue
-            status_code, payload = await self._execute_bot_reply(bot, message, text)
-            await self._redis_store.push_relay_result(
-                request_id, status_code, payload["status"]
+    async def _run_relay_job(self, job: _RelayJob) -> None:
+        assert self._redis_store is not None
+        try:
+            code, payload = await self._redis_reply(
+                self._bots[job.account], job.token, job.text, job=job
             )
+        except WebhookStoreUnavailableError:
+            code, payload = 503, {"status": "storage_unavailable"}
+        await self._redis_store.push_relay_result(
+            job.request_id, code, payload["status"]
+        )
 
-    async def _revoke_token(self, token: str) -> None:
-        if self._redis_store is not None:
-            await self._redis_store.revoke_token(token)
-        else:
-            self._memory_store.revoke_token(token)
+    async def _redis_reply(
+        self, bot: MessengerBot, token: str, text: str, *, job: _RelayJob | None = None
+    ) -> tuple[int, dict[str, str]]:
+        assert self._redis_store is not None
+        async with self._reply_locks[bot.name]:
+
+            def unavailable() -> tuple[int, dict[str, str]] | None:
+                if job is not None and time.time() >= job.expires_at:
+                    return 504, {"status": "relay_timeout"}
+                if self._client is None or not bot.ready:
+                    return 503, {"status": "not_ready"}
+                return None
+
+            if error := unavailable():
+                return error
+            claim = await self._redis_store.consume_token(
+                token, request_id=job.request_id if job is not None else None
+            )
+            if claim is None:
+                return 410, {"status": "reply_expired"}
+            sending = cancelling = False
+            try:
+                if claim.message.account != bot.name:
+                    return 410, {"status": "reply_expired"}
+                if error := unavailable():
+                    return error
+                if not await self._redis_store.begin_send(token, claim):
+                    return unavailable() or (410, {"status": "reply_expired"})
+                if error := unavailable():
+                    return error
+                sending = True
+            except asyncio.CancelledError:
+                cancelling = True
+                raise
+            finally:
+                if not sending:
+                    try:
+                        await self._redis_store.restore_unsent(token, claim)
+                    except WebhookStoreUnavailableError:
+                        if not cancelling:
+                            raise
+                        _LOGGER.warning(
+                            "Webhook reply cleanup failed during cancellation"
+                        )
+            # Từ đây kết quả gửi có thể không rõ. Không hoàn token khi mất ACK.
+            return await self._execute_bot_reply(bot, claim.message, text)
+
+    async def _discard_delivery(self, message: BotMessage, delivery: _Delivery) -> None:
+        if delivery.uncertain or delivery.accepted:
+            return
+        if self._redis_store is None:
+            if delivery.token is not None:
+                self._memory_store.revoke_token(delivery.token)
+            return
+        if self._deduplicate_events and not delivery.received_response:
+            await self._redis_store.release_event(
+                message.account, message.message_id, delivery.delivery_id
+            )
+        if delivery.token is not None:
+            await self._redis_store.revoke_token(delivery.token)
+
+    async def _post_event(
+        self,
+        bot: MessengerBot,
+        client: httpx.AsyncClient,
+        request: httpx.Request,
+        delivery: _Delivery,
+        attempt: int,
+    ) -> tuple[bool, float | None]:
+        # Tác vụ con có thể chạy sau khi token đã bị loại hoặc tiêu thụ.
+        assert delivery.token is not None
+        if self._redis_store is None:
+            # Nhường lượt cho tác vụ cha xử lý lệnh hủy đã xếp hàng.
+            await asyncio.sleep(0)
+            if self._memory_store.peek(delivery.token) is None:
+                return False, None
+        elif await self._redis_store.peek_token(delivery.token) is None:
+            return False, None
+        if (
+            self._client is not client
+            or not bot._lease_valid()
+            or time.monotonic() >= delivery.expires_at
+        ):
+            return False, None
+        if attempt > 1:
+            bot.metrics._webhook_retried()
+        # Hủy hoặc lỗi bất ngờ sau khi bắt đầu POST không chứng minh được
+        # bên nhận chưa xử lý. Một lỗi rõ ràng chỉ kết luận cho lần thử này.
+        previous_uncertainty = delivery.uncertain
+        delivery.uncertain = True
+        try:
+            response = await client.send(request, stream=True)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            delivery.uncertain = previous_uncertainty
+            raise
+        delivery.received_response = True
+        try:
+            status = response.status_code
+            if 200 <= status < 300:
+                delivery.accepted = True
+                bot.metrics._webhook_forwarded()
+            retry_after = (
+                parse_webhook_retry_after(response.headers.get("Retry-After"))
+                if status in {429, 503}
+                else None
+            )
+        finally:
+            await response.aclose()
+        delivery.uncertain = previous_uncertainty
+        return self._retry_policy.is_retryable_status(status), retry_after
 
     async def _deliver_with_retries(
         self,
         bot: MessengerBot,
-        message: BotMessage,
-        token: str,
+        client: httpx.AsyncClient,
+        delivery: _Delivery,
         body: bytes,
-        delivery_id: str,
-        claimed_dedup: bool,
-    ) -> None:
+    ) -> bool:
         policy = self._retry_policy
-        ever_connected = False
-        ambiguous_timeout = False
-
         for attempt in range(1, policy.max_attempts + 1):
-            client = self._client
-            if client is None or not bot._lease_valid():
-                bot.metrics._webhook_failed()
-                if not ambiguous_timeout:
-                    await self._revoke_token(token)
-                if claimed_dedup and not ever_connected and not ambiguous_timeout:
-                    assert self._redis_store is not None
-                    await self._redis_store.release_event(
-                        message.account, message.message_id
-                    )
-                return
+            if self._client is not client or not bot._lease_valid():
+                break
+            remaining = delivery.expires_at - time.monotonic()
+            if remaining <= 0:
+                break
 
             timestamp = int(time.time())
             request = client.build_request(
@@ -370,55 +519,32 @@ class WebhookAdapter:
                 content=body,
                 headers={
                     "Content-Type": "application/json",
-                    DELIVERY_HEADER: delivery_id,
+                    DELIVERY_HEADER: delivery.delivery_id,
                     TIMESTAMP_HEADER: str(timestamp),
                     SIGNATURE_HEADER: sign_webhook(
                         self._secret, timestamp, "event", body
                     ),
                 },
             )
-            retryable = False
-            retry_after: float | None = None
             try:
-                response = await asyncio.wait_for(
-                    client.send(request, stream=True), timeout=policy.request_timeout
+                retryable, retry_after = await _wait_io(
+                    self._post_event(bot, client, request, delivery, attempt),
+                    timeout=min(remaining, policy.request_timeout),
                 )
-                try:
-                    ever_connected = True
-                    ambiguous_timeout = False
-                    status_code = response.status_code
-                    if 200 <= status_code < 300:
-                        bot.metrics._webhook_forwarded()
-                        return
-                    retryable = policy.is_retryable_status(status_code)
-                    if status_code in {429, 503}:
-                        retry_after = parse_webhook_retry_after(
-                            response.headers.get("Retry-After")
-                        )
-                finally:
-                    await response.aclose()
-            except (httpx.ConnectError, httpx.ConnectTimeout):
-                ambiguous_timeout = False
-                retryable = True
             except (httpx.TransportError, asyncio.TimeoutError):
-                ambiguous_timeout = True
-                retryable = True
+                retryable, retry_after = True, None
 
+            if delivery.accepted:
+                return True
             if not retryable or attempt >= policy.max_attempts:
-                bot.metrics._webhook_failed()
-                if not ambiguous_timeout:
-                    await self._revoke_token(token)
-                if claimed_dedup and not ever_connected and not ambiguous_timeout:
-                    assert self._redis_store is not None
-                    await self._redis_store.release_event(
-                        message.account, message.message_id
-                    )
                 _LOGGER.warning("Webhook event delivery failed")
-                return
+                break
 
             delay = policy.delay_for_attempt(attempt, retry_after=retry_after)
-            bot.metrics._webhook_retried()
+            if time.monotonic() + delay >= delivery.expires_at:
+                break
             await asyncio.sleep(delay)
+        return False
 
     async def _forward(self, message: BotMessage) -> None:
         client = self._client
@@ -429,64 +555,53 @@ class WebhookAdapter:
             bot.metrics._dropped_event()
             return
 
-        claimed_dedup = False
-        if self._redis_store is not None and self._deduplicate_events:
-            try:
-                claimed = await self._redis_store.claim_event(
-                    message.account, message.message_id
-                )
-            except WebhookStoreUnavailableError:
-                bot.metrics._webhook_failed()
-                _LOGGER.warning("Webhook deduplication store unavailable")
+        async with self._forward_semaphore or nullcontext():
+            if self._client is not client or not bot._lease_valid():
                 return
-            if not claimed:
-                return
-            claimed_dedup = bool(message.message_id)
+            await self._forward_in_slot(bot, message, client)
 
-        if self._redis_store is not None:
-            try:
-                token = await self._redis_store.issue_token(
+    async def _forward_in_slot(
+        self, bot: MessengerBot, message: BotMessage, client: httpx.AsyncClient
+    ) -> None:
+        # Hạn bảo thủ tính từ trước lệnh SET đầu tiên, kể cả khi Redis trả ACK chậm.
+        delivery = _Delivery(secrets.token_hex(16), time.monotonic() + self._token_ttl)
+        try:
+            if self._redis_store is not None:
+                if self._deduplicate_events:
+                    claimed = await self._redis_store.claim_event(
+                        message.account, message.message_id, delivery.delivery_id
+                    )
+                    if not claimed:
+                        return
+                delivery.token = await self._redis_store.issue_token(
                     message, account_ready=bot.ready
                 )
-            except WebhookStoreUnavailableError:
-                if claimed_dedup:
-                    await self._redis_store.release_event(
-                        message.account, message.message_id
-                    )
-                bot.metrics._webhook_failed()
-                _LOGGER.warning("Webhook token store unavailable")
+            else:
+                delivery.token = self._memory_store.issue_token(message)
+            body = json.dumps(
+                {
+                    "type": "message",
+                    "account": message.account,
+                    "e2ee": message.e2ee,
+                    "text": message.text,
+                    "reply_token": delivery.token,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            if await self._deliver_with_retries(bot, client, delivery, body):
                 return
-        else:
-            token = self._memory_store.issue_token(message)
-
-        body = json.dumps(
-            {
-                "type": "message",
-                "account": message.account,
-                "e2ee": message.e2ee,
-                "text": message.text,
-                "reply_token": token,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        delivery_id = secrets.token_hex(16)
-        semaphore = self._forward_semaphore
-        if semaphore is None:
-            await self._deliver_with_retries(
-                bot, message, token, body, delivery_id, claimed_dedup
-            )
-            return
-        async with semaphore:
-            await self._deliver_with_retries(
-                bot, message, token, body, delivery_id, claimed_dedup
-            )
+        except WebhookStoreUnavailableError:
+            _LOGGER.warning("Webhook event store unavailable")
+        except (asyncio.CancelledError, Exception):
+            await _finish_cleanup(self._discard_delivery(message, delivery))
+            raise
+        bot.metrics._webhook_failed()
+        await _finish_cleanup(self._discard_delivery(message, delivery))
 
     async def _execute_bot_reply(
         self, bot: MessengerBot, message: BotMessage, text: str
     ) -> tuple[int, dict[str, str]]:
-        if not bot.ready:
-            return 503, {"status": "not_ready"}
         try:
             result = await bot.reply(message, text)
         except Exception:
@@ -553,11 +668,8 @@ class WebhookAdapter:
 
             local_bot = self._bots.get(pending.account)
             if local_bot is not None and local_bot.ready:
-                consumed = await self._redis_store.consume_token(token)
-                if consumed is None:
-                    return web.json_response({"status": "reply_expired"}, status=410)
-                status_code, response_payload = await self._execute_bot_reply(
-                    local_bot, consumed, text
+                status_code, response_payload = await self._redis_reply(
+                    local_bot, token, text
                 )
                 return web.json_response(response_payload, status=status_code)
 
@@ -567,11 +679,8 @@ class WebhookAdapter:
             if not remote_ready:
                 return web.json_response({"status": "not_ready"}, status=503)
 
-            consumed = await self._redis_store.consume_token(token)
-            if consumed is None:
-                return web.json_response({"status": "reply_expired"}, status=410)
             status_code, response_payload = await self._redis_store.relay_reply(
-                consumed, text
+                pending.account, token, text
             )
             return web.json_response(response_payload, status=status_code)
         except WebhookStoreUnavailableError:

@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from fbchat_v2._core._utils import formAll, post_form_json_async
+from fbchat_v2._features._facebook._mutation import has_id, mutation_node
 
 GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 
@@ -51,71 +52,15 @@ def _build_request(
 
 
 def _parse_response(payload: dict[str, Any]) -> dict[str, Any]:
-    errors = payload.get("errors") or []
-    message = (
-        errors[0].get("message")
-        if isinstance(errors, list) and errors and isinstance(errors[0], dict)
-        else None
-    )
-    if errors:
+    node, message = mutation_node(payload, "additional_profile_create")
+    profile = node.get("profile")
+    if not isinstance(profile, dict) or not has_id(profile.get("id")):
         return {
             "error": 1,
-            "messages": message or "Tạo trang cá nhân bổ sung thất bại.",
-        }
-
-    data = payload.get("data")
-    result = data.get("additional_profile_create") if isinstance(data, dict) else None
-    if not isinstance(result, dict):
-        return {
-            "error": 1,
-            "messages": "Facebook không xác nhận trang cá nhân bổ sung đã được tạo.",
-        }
-
-    error_message = result.get("error_message")
-    if error_message:
-        return {"error": 1, "messages": str(error_message)}
-
-    for status_field in ("success", "status"):
-        if status_field in result and not _is_success_value(result[status_field]):
-            return {
-                "error": 1,
-                "messages": "Facebook không xác nhận trang cá nhân bổ sung đã được tạo.",
-            }
-
-    evidence = {
-        key: value
-        for key, value in result.items()
-        if key not in {"__typename", "client_mutation_id", "error_message"}
-        and _is_nonempty(value)
-    }
-    if not evidence:
-        return {
-            "error": 1,
-            "messages": "Facebook không xác nhận trang cá nhân bổ sung đã được tạo.",
+            "messages": message
+            or "Facebook không xác nhận trang cá nhân bổ sung đã được tạo.",
         }
     return {"success": 1, "messages": "Tạo trang cá nhân bổ sung thành công!"}
-
-
-def _is_nonempty(value: Any) -> bool:
-    if value is None or value is False:
-        return False
-    if isinstance(value, (dict, list, tuple, set, str)):
-        return bool(value)
-    return value != 0
-
-
-def _is_success_value(value: Any) -> bool:
-    if not _is_nonempty(value):
-        return False
-    if isinstance(value, str):
-        return value.strip().casefold() not in {
-            "0",
-            "error",
-            "failed",
-            "failure",
-            "false",
-        }
-    return True
 
 
 async def func(

@@ -6,16 +6,17 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 import hmac
 import json
+import logging
 import math
 import random
 import secrets
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from fbchat_v2._messaging._router import (
     BotMessage,
@@ -272,6 +273,74 @@ class _InMemoryReplyStore:
         self._pending.clear()
 
 
+@dataclass(frozen=True)
+class _RelayJob:
+    request_id: str
+    account: str
+    token: str = field(repr=False)
+    text: str = field(repr=False)
+    expires_at: float
+
+
+@dataclass(frozen=True)
+class _ClaimedReply:
+    message: BotMessage = field(repr=False)
+    encrypted: bytes | str = field(repr=False)
+    owner: str = field(repr=False)
+    request_id: str | None = field(repr=False)
+
+
+def _watch_conflict(error: BaseException) -> bool:
+    """redis-py cũng báo WatchError khi mất kết nối, kể cả sau EXEC."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+    from redis.exceptions import WatchError
+
+    return isinstance(error, WatchError) and not isinstance(
+        error.__cause__ or error.__context__,
+        (RedisConnectionError, RedisTimeoutError, OSError),
+    )
+
+
+_T = TypeVar("_T")
+
+
+async def _wait_io(operation: Awaitable[_T], *, timeout: float) -> _T:
+    # Trên Python 3.10–3.11, wait_for có thể nuốt yêu cầu hủy trùng nhịp
+    # Redis hoặc HTTP trả kết quả. Luôn chờ tác vụ con dừng nếu bị hủy.
+    task = asyncio.ensure_future(operation)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        if not done:
+            raise asyncio.TimeoutError
+    except (asyncio.CancelledError, asyncio.TimeoutError):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+    return task.result()
+
+
+async def _finish_cleanup(operation: Awaitable[None]) -> None:
+    """Hoàn token hoặc thu hồi lệnh đang chờ trước khi trả tín hiệu hủy."""
+    task = asyncio.ensure_future(operation)
+    cancelled = None
+    while True:
+        try:
+            await asyncio.shield(task)
+            break
+        except asyncio.CancelledError as exc:
+            if task.cancelled():
+                raise
+            cancelled = exc
+        except WebhookStoreUnavailableError:
+            if cancelled is None:
+                raise
+            logging.getLogger(__name__).warning("Webhook cleanup failed")
+            break
+    if cancelled is not None:
+        raise cancelled
+
+
 class _RedisReplyStore:
     """Kho token reply dùng một lần và kênh relay cross-worker qua Redis."""
 
@@ -284,41 +353,52 @@ class _RedisReplyStore:
         token_ttl: int,
         redis_timeout: float,
         relay_timeout: float,
+        max_pending: int = 1024,
     ) -> None:
         self._client = client
         self._namespace = namespace
         self._token_ttl = token_ttl
         self._redis_timeout = redis_timeout
         self._relay_timeout = relay_timeout
+        self._max_pending = max_pending
         self._worker_id = secrets.token_hex(16)
         self._cipher = _WebhookCipher(secret, namespace=namespace)
 
     def _token_key(self, token: str) -> str:
         return f"{self._namespace}:webhook:token:{self._cipher.token_digest(token)}"
 
+    def _reservation_key(self, token: str) -> str:
+        return f"{self._namespace}:webhook:hold:{self._cipher.token_digest(token)}"
+
     def _dedup_key(self, account: str, message_id: str) -> str:
         digest = self._cipher.dedup_digest(account, message_id)
         return f"{self._namespace}:webhook:dedup:{digest}"
 
     def _ready_key(self, account: str) -> str:
-        return f"{self._namespace}:webhook:ready:{account}"
+        # Tách worker cũ đã tiêu token ở ingress khỏi giao thức nhận token tại worker.
+        return f"{self._namespace}:webhook:ready:v2:{account}"
 
     def _outbox_key(self, account: str) -> str:
-        return f"{self._namespace}:webhook:outbox:{account}"
+        return f"{self._namespace}:webhook:outbox:v2:{account}"
+
+    def _request_key(self, request_id: str) -> str:
+        return f"{self._namespace}:webhook:req:{request_id}"
 
     def _resp_key(self, request_id: str) -> str:
         return f"{self._namespace}:webhook:resp:{request_id}"
 
-    async def claim_event(self, account: str, message_id: str) -> bool:
+    async def claim_event(
+        self, account: str, message_id: str, delivery_id: str
+    ) -> bool:
         from redis.exceptions import RedisError
 
         if not message_id:
             return True
         try:
-            claimed = await asyncio.wait_for(
+            claimed = await _wait_io(
                 self._client.set(
                     self._dedup_key(account, message_id),
-                    b"1",
+                    delivery_id,
                     nx=True,
                     ex=self._token_ttl,
                 ),
@@ -330,18 +410,13 @@ class _RedisReplyStore:
             ) from None
         return bool(claimed)
 
-    async def release_event(self, account: str, message_id: str) -> None:
-        from redis.exceptions import RedisError
-
-        if not message_id:
-            return
-        try:
-            await asyncio.wait_for(
-                self._client.delete(self._dedup_key(account, message_id)),
-                timeout=self._redis_timeout,
+    async def release_event(
+        self, account: str, message_id: str, delivery_id: str
+    ) -> None:
+        if message_id:
+            await self._delete_if_owner(
+                self._dedup_key(account, message_id), delivery_id
             )
-        except (RedisError, asyncio.TimeoutError):
-            return
 
     async def issue_token(self, message: BotMessage, *, account_ready: bool) -> str:
         from redis.exceptions import RedisError
@@ -357,42 +432,63 @@ class _RedisReplyStore:
                         self._worker_id.encode("ascii"),
                         ex=_READY_TTL_SECONDS,
                     )
-                await asyncio.wait_for(pipe.execute(), timeout=self._redis_timeout)
-        except (RedisError, asyncio.TimeoutError):
+                await _wait_io(pipe.execute(), timeout=self._redis_timeout)
+        except (RedisError, asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            # EXEC có thể đã ghi token trước khi ACK bị mất hoặc tác vụ bị hủy.
+            await _finish_cleanup(
+                self._delete_if_owner(self._token_key(token), payload.decode("ascii"))
+            )
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             raise WebhookStoreUnavailableError(
                 "Không lưu được reply token vào Redis."
             ) from None
         return token
 
     async def revoke_token(self, token: str) -> None:
-        from redis.exceptions import RedisError
+        # Không xóa dấu sở hữu do worker /reply đã ghi trong lúc chờ HTTP.
+        await self._delete_if_matches(
+            self._token_key(token),
+            lambda raw: self._cipher.decode(raw, scope="token") is not None,
+            unless_present=self._reservation_key(token),
+        )
 
-        try:
-            await asyncio.wait_for(
-                self._client.delete(self._token_key(token)),
-                timeout=self._redis_timeout,
-            )
-        except (RedisError, asyncio.TimeoutError):
-            return
+    async def _delete_if_owner(self, key: str, owner: str) -> None:
+        await self._delete_if_matches(
+            key, lambda current: current in (owner, owner.encode("ascii"))
+        )
 
-    async def _delete_ready_if_owner(self, account: str) -> None:
+    async def _delete_if_matches(
+        self,
+        key: str,
+        matches: Callable[[bytes | str], bool],
+        *,
+        unless_present: str | None = None,
+    ) -> None:
         from redis.exceptions import RedisError, WatchError
 
-        key = self._ready_key(account)
-        expected = self._worker_id.encode("ascii")
         try:
             async with self._client.pipeline(transaction=True) as pipe:
-                await asyncio.wait_for(pipe.watch(key), timeout=self._redis_timeout)
-                current = await asyncio.wait_for(
-                    pipe.get(key), timeout=self._redis_timeout
-                )
-                if current not in (self._worker_id, expected):
+                keys = (key, unless_present) if unless_present else (key,)
+                await _wait_io(pipe.watch(*keys), timeout=self._redis_timeout)
+                if unless_present is not None:
+                    held = await _wait_io(
+                        pipe.exists(unless_present), timeout=self._redis_timeout
+                    )
+                    if held:
+                        return
+                current = await _wait_io(pipe.get(key), timeout=self._redis_timeout)
+                if current is None or not matches(current):
                     return
                 pipe.multi()
                 pipe.delete(key)
-                await asyncio.wait_for(pipe.execute(), timeout=self._redis_timeout)
-        except (WatchError, RedisError, asyncio.TimeoutError):
+                await _wait_io(pipe.execute(), timeout=self._redis_timeout)
+        except WatchError:
             return
+        except (RedisError, asyncio.TimeoutError):
+            logging.getLogger(__name__).debug(
+                "Webhook key cleanup failed, key will expire"
+            )
 
     async def refresh_presence(
         self, ready_accounts: Mapping[str, bool], *, release_all: bool = False
@@ -419,62 +515,149 @@ class _RedisReplyStore:
                             owner_bytes,
                             ex=_READY_TTL_SECONDS,
                         )
-                    await asyncio.wait_for(pipe.execute(), timeout=self._redis_timeout)
+                    await _wait_io(pipe.execute(), timeout=self._redis_timeout)
             except (RedisError, asyncio.TimeoutError):
                 raise WebhookStoreUnavailableError(
                     "Không cập nhật được trạng thái worker trên Redis."
                 ) from None
         for account in not_ready_names:
-            await self._delete_ready_if_owner(account)
+            await self._delete_if_owner(self._ready_key(account), self._worker_id)
 
     async def peek_token(self, token: str) -> BotMessage | None:
         from redis.exceptions import RedisError
 
-        key = self._token_key(token)
         try:
-            raw = await asyncio.wait_for(
-                self._client.get(key), timeout=self._redis_timeout
+            # Đọc cùng một thời điểm để không ghép token trước khi gửi với
+            # dấu giữ chỗ đã được xóa sau khi gửi.
+            raw, owner = await _wait_io(
+                self._client.mget(self._token_key(token), self._reservation_key(token)),
+                timeout=self._redis_timeout,
             )
+            if raw is None or owner is not None:
+                return None
         except (RedisError, asyncio.TimeoutError):
             raise WebhookStoreUnavailableError(
                 "Không đọc được reply token từ Redis."
             ) from None
-        if raw is None:
-            return None
         data = self._cipher.decode(raw, scope="token")
-        message = _deserialize_message(data) if data is not None else None
-        if message is None:
-            try:
-                await asyncio.wait_for(
-                    self._client.delete(key), timeout=self._redis_timeout
-                )
-            except (RedisError, asyncio.TimeoutError):
-                pass
-            return None
-        return message
+        return _deserialize_message(data) if data is not None else None
 
-    async def consume_token(self, token: str) -> BotMessage | None:
+    async def consume_token(
+        self, token: str, *, request_id: str | None = None
+    ) -> _ClaimedReply | None:
+        """Giữ chỗ có hạn. Worker chết ở bước này không làm mất token gốc."""
         from redis.exceptions import RedisError
 
         key = self._token_key(token)
+        request_key = self._request_key(request_id) if request_id is not None else None
+        hold = self._reservation_key(token)
+        owner = f"{request_id or 'local'}:{secrets.token_hex(16)}"
         try:
-            raw = await asyncio.wait_for(
-                self._client.getdel(key), timeout=self._redis_timeout
-            )
-        except (RedisError, asyncio.TimeoutError):
+            async with self._client.pipeline(transaction=True) as pipe:
+                keys = (key, request_key) if request_key else (key,)
+                await _wait_io(pipe.watch(*keys), timeout=self._redis_timeout)
+                ttl = math.ceil(self._relay_timeout * 1000)
+                if request_key:
+                    ttl = await _wait_io(
+                        pipe.pttl(request_key), timeout=self._redis_timeout
+                    )
+                    if ttl <= 0:
+                        return None
+                raw = await _wait_io(pipe.get(key), timeout=self._redis_timeout)
+                if raw is None:
+                    return None
+                data = self._cipher.decode(raw, scope="token")
+                message = _deserialize_message(data) if data is not None else None
+                if message is None:
+                    return None
+                claim = _ClaimedReply(message, raw, owner, request_id)
+                pipe.multi()
+                pipe.set(hold, owner, nx=True, px=ttl)
+                result = await _wait_io(pipe.execute(), timeout=self._redis_timeout)
+                return claim if result[0] else None
+        except (RedisError, asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            if _watch_conflict(exc):
+                return None
+            await _finish_cleanup(self._delete_if_owner(hold, owner))
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            raise WebhookStoreUnavailableError(
+                "Không giữ được reply token trong Redis."
+            ) from None
+
+    async def begin_send(self, token: str, claim: _ClaimedReply) -> bool:
+        """Chỉ chủ giữ chỗ hiện tại mới được tiêu token ngay trước bot.reply."""
+        from redis.exceptions import RedisError
+
+        key = self._token_key(token)
+        hold = self._reservation_key(token)
+        request = (self._request_key(claim.request_id),) if claim.request_id else ()
+        try:
+            async with self._client.pipeline(transaction=True) as pipe:
+                await _wait_io(
+                    pipe.watch(key, hold, *request), timeout=self._redis_timeout
+                )
+                raw, owner = await _wait_io(
+                    pipe.mget(key, hold), timeout=self._redis_timeout
+                )
+                if raw != claim.encrypted or owner not in (
+                    claim.owner,
+                    claim.owner.encode("ascii"),
+                ):
+                    return False
+                if request and not await _wait_io(
+                    pipe.exists(*request), timeout=self._redis_timeout
+                ):
+                    return False
+                pipe.multi()
+                pipe.set(key, claim.owner, xx=True, keepttl=True)
+                pipe.delete(hold, *request)
+                result = await _wait_io(pipe.execute(), timeout=self._redis_timeout)
+                return bool(result[0])
+        except (RedisError, asyncio.TimeoutError) as exc:
+            if _watch_conflict(exc):
+                return False
             raise WebhookStoreUnavailableError(
                 "Không xác nhận được reply token từ Redis."
             ) from None
-        if raw is None:
-            return None
-        data = self._cipher.decode(raw, scope="token")
-        return _deserialize_message(data) if data is not None else None
+
+    async def restore_unsent(self, token: str, claim: _ClaimedReply) -> None:
+        """Giữ nguyên hạn gốc. Không tạo lại token đã hết hạn hoặc bị thu hồi."""
+        await _finish_cleanup(self._restore_if_owner(token, claim))
+
+    async def _restore_if_owner(self, token: str, claim: _ClaimedReply) -> None:
+        from redis.exceptions import RedisError
+
+        key = self._token_key(token)
+        hold = self._reservation_key(token)
+        try:
+            async with self._client.pipeline(transaction=True) as pipe:
+                await _wait_io(pipe.watch(key, hold), timeout=self._redis_timeout)
+                current, owner = await _wait_io(
+                    pipe.mget(key, hold), timeout=self._redis_timeout
+                )
+                owned = (claim.owner, claim.owner.encode("ascii"))
+                pipe.multi()
+                if owner in owned:
+                    pipe.delete(hold)
+                elif current in owned:
+                    # EXEC đã tiêu token nhưng chưa gọi bot, kể cả khi mất ACK.
+                    pipe.set(key, claim.encrypted, xx=True, keepttl=True)
+                else:
+                    return
+                await _wait_io(pipe.execute(), timeout=self._redis_timeout)
+        except (RedisError, asyncio.TimeoutError) as exc:
+            if _watch_conflict(exc):
+                return
+            raise WebhookStoreUnavailableError(
+                "Không hoàn được reply token chưa gửi."
+            ) from None
 
     async def has_remote_ready_worker(self, account: str) -> bool:
         from redis.exceptions import RedisError
 
         try:
-            owner = await asyncio.wait_for(
+            owner = await _wait_io(
                 self._client.get(self._ready_key(account)),
                 timeout=self._redis_timeout,
             )
@@ -490,55 +673,95 @@ class _RedisReplyStore:
             else str(owner)
         )
         if owner_str == self._worker_id:
-            await self._delete_ready_if_owner(account)
+            await self._delete_if_owner(self._ready_key(account), self._worker_id)
             return False
         return bool(owner_str)
 
+    async def _enqueue_relay(
+        self, outbox: str, request_id: str, payload: bytes, expires_at: float
+    ) -> None:
+        """Giới hạn theo tài khoản, không loại lệnh còn hạn để lấy chỗ."""
+        from redis.exceptions import WatchError
+
+        request = self._request_key(request_id)
+        while True:
+            try:
+                async with self._client.pipeline(transaction=True) as pipe:
+                    await pipe.watch(outbox)
+                    size = await pipe.llen(outbox)
+                    full = size >= self._max_pending
+                    if full:
+                        # Ingress có thể đã chết trước khi dọn ID của chính nó.
+                        oldest = await pipe.lindex(outbox, 0)
+                        if isinstance(oldest, bytes):
+                            oldest = oldest.decode("ascii", errors="replace")
+                        if oldest is None:
+                            continue
+                        if await pipe.exists(self._request_key(oldest)):
+                            raise WebhookStoreUnavailableError(
+                                "Hàng đợi phản hồi Redis đã đầy."
+                            )
+                    remaining = math.ceil((expires_at - time.time()) * 1000)
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError
+                    pipe.multi()
+                    if full:
+                        pipe.lpop(outbox)
+                    if size <= self._max_pending:
+                        pipe.set(request, payload, px=remaining)
+                        pipe.rpush(outbox, request_id)
+                        pipe.expire(outbox, max(self._token_ttl, 60))
+                    await pipe.execute()
+                    if size <= self._max_pending:
+                        return
+            except WatchError as exc:
+                if not _watch_conflict(exc):
+                    raise
+                # Một producer hoặc BLPOP đã thay đổi FIFO. Giới hạn thời gian
+                # của toàn bộ lần enqueue do _wait_io bên ngoài quản lý.
+                continue
+
     async def relay_reply(
-        self, message: BotMessage, text: str
+        self, account: str, token: str, text: str
     ) -> tuple[int, dict[str, str]]:
         from redis.exceptions import RedisError
 
         request_id = secrets.token_hex(16)
-        outbox_key = self._outbox_key(message.account)
+        outbox_key = self._outbox_key(account)
         resp_key = self._resp_key(request_id)
+        expires_at = time.time() + self._relay_timeout
         payload = self._cipher.encode(
             scope="relay_req",
             data={
                 "request_id": request_id,
-                "message": _serialize_message(message),
+                "account": account,
+                "token": token,
                 "text": text,
-                "expires_at": time.time() + self._relay_timeout,
+                "expires_at": expires_at,
             },
         )
+        queued = False
         try:
-            async with self._client.pipeline(transaction=True) as pipe:
-                pipe.rpush(outbox_key, payload)
-                pipe.expire(outbox_key, self._token_ttl)
-                await asyncio.wait_for(pipe.execute(), timeout=self._redis_timeout)
-        except (RedisError, asyncio.TimeoutError):
-            raise WebhookStoreUnavailableError(
-                "Không đẩy được lệnh phản hồi sang worker qua Redis."
-            ) from None
-
-        try:
-            response = await asyncio.wait_for(
+            await _wait_io(
+                self._enqueue_relay(outbox_key, request_id, payload, expires_at),
+                timeout=self._redis_timeout,
+            )
+            queued = True
+            response = await _wait_io(
                 self._client.blpop(resp_key, timeout=self._relay_timeout),
                 timeout=self._relay_timeout + self._redis_timeout,
             )
-        except asyncio.TimeoutError:
-            return 504, {"status": "relay_timeout"}
-        except RedisError:
+        except (RedisError, asyncio.TimeoutError) as exc:
+            if queued and isinstance(exc, asyncio.TimeoutError):
+                return 504, {"status": "relay_timeout"}
             raise WebhookStoreUnavailableError(
                 "Mất kết nối Redis khi chờ worker phản hồi."
+                if queued
+                else "Không đẩy được lệnh phản hồi sang worker qua Redis."
             ) from None
         finally:
-            try:
-                await asyncio.wait_for(
-                    self._client.delete(resp_key), timeout=self._redis_timeout
-                )
-            except (RedisError, asyncio.TimeoutError):
-                pass
+            # EXEC có thể đã chạy dù ingress bị hủy hoặc mất ACK.
+            await _finish_cleanup(self._clear_relay_keys(outbox_key, request_id, token))
 
         if response is None or len(response) != 2:
             return 504, {"status": "relay_timeout"}
@@ -551,18 +774,49 @@ class _RedisReplyStore:
             return 502, {"status": "reply_failed"}
         return http_status, {"status": status_text}
 
+    async def _clear_relay_keys(self, outbox: str, request_id: str, token: str) -> None:
+        from redis.exceptions import RedisError
+
+        try:
+            # Vô hiệu lệnh trước khi nhả giữ chỗ. Worker đang WATCH lệnh
+            # sẽ không thể tiêu token sau khi ingress ngừng chờ.
+            await _wait_io(
+                self._client.delete(
+                    self._request_key(request_id), self._resp_key(request_id)
+                ),
+                timeout=self._redis_timeout,
+            )
+            await _wait_io(
+                self._client.lrem(outbox, 0, request_id), timeout=self._redis_timeout
+            )
+            prefix = request_id + ":"
+            await self._delete_if_matches(
+                self._reservation_key(token),
+                lambda raw: (
+                    raw.startswith(prefix)
+                    if isinstance(raw, str)
+                    else raw.startswith(prefix.encode("ascii"))
+                ),
+            )
+        except (RedisError, asyncio.TimeoutError):
+            logging.getLogger(__name__).debug(
+                "Webhook relay cleanup failed, keys will expire"
+            )
+
     async def pop_relay_job(
-        self, ready_accounts: Sequence[str]
-    ) -> tuple[str, BotMessage, str] | None:
+        self, ready_accounts: Sequence[str], *, busy: bool = False
+    ) -> _RelayJob | None:
         from redis.exceptions import RedisError
 
         if not ready_accounts:
             return None
         keys = [self._outbox_key(account) for account in ready_accounts]
+        # Xét lại các tài khoản vừa gửi xong mà không cần hủy BLPOP đang chờ.
+        poll_seconds = 0.05 if busy else _RELAY_POLL_SECONDS
         try:
-            item = await asyncio.wait_for(
-                self._client.blpop(keys, timeout=_RELAY_POLL_SECONDS),
-                timeout=_RELAY_POLL_SECONDS + self._redis_timeout,
+            item = await _wait_io(
+                self._client.blpop(keys, timeout=poll_seconds),
+                timeout=poll_seconds + self._redis_timeout,
             )
         except (RedisError, asyncio.TimeoutError):
             raise WebhookStoreUnavailableError(
@@ -570,24 +824,49 @@ class _RedisReplyStore:
             ) from None
         if item is None or len(item) != 2:
             return None
-        decoded = self._cipher.decode(item[1], scope="relay_req")
+        request_id = item[1]
+        if isinstance(request_id, bytes):
+            if not request_id.isascii():
+                return None
+            request_id = request_id.decode("ascii")
+        if not isinstance(request_id, str) or len(request_id) != 32:
+            return None
+        try:
+            payload = await _wait_io(
+                self._client.get(self._request_key(request_id)),
+                timeout=self._redis_timeout,
+            )
+        except (RedisError, asyncio.TimeoutError):
+            raise WebhookStoreUnavailableError(
+                "Không đọc được lệnh phản hồi từ Redis."
+            ) from None
+        if payload is None:
+            return None
+        decoded = self._cipher.decode(payload, scope="relay_req")
         if decoded is None:
             return None
-        request_id = decoded.get("request_id")
         text = decoded.get("text")
         expires_at = decoded.get("expires_at")
-        message = _deserialize_message(decoded.get("message"))
+        account = decoded.get("account")
+        token = decoded.get("token")
         if (
-            not isinstance(request_id, str)
-            or not request_id
+            decoded.get("request_id") != request_id
+            or not isinstance(account, str)
+            or account not in ready_accounts
+            or not isinstance(token, str)
+            or not token.isascii()
+            or len(token) != 32
             or not isinstance(text, str)
             or not isinstance(expires_at, (int, float))
             or isinstance(expires_at, bool)
+            or not math.isfinite(expires_at)
             or expires_at <= time.time()
-            or message is None
         ):
             return None
-        return request_id, message, text
+        key = self._outbox_key(account)
+        if item[0] not in (key, key.encode("ascii")):
+            return None
+        return _RelayJob(request_id, account, token, text, expires_at)
 
     async def push_relay_result(
         self, request_id: str, http_status: int, status: str
@@ -603,6 +882,6 @@ class _RedisReplyStore:
             async with self._client.pipeline(transaction=True) as pipe:
                 pipe.rpush(resp_key, payload)
                 pipe.expire(resp_key, _RESP_TTL_SECONDS)
-                await asyncio.wait_for(pipe.execute(), timeout=self._redis_timeout)
+                await _wait_io(pipe.execute(), timeout=self._redis_timeout)
         except (RedisError, asyncio.TimeoutError):
             return

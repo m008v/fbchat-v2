@@ -230,6 +230,9 @@ class AccountTransport:
                 self._storage = storage
             return session
 
+    def _refresh_retry_after(self) -> float:
+        return max(0.0, self._next_refresh - time.monotonic())
+
     async def _refresh(self, generation: int) -> None:
         async with self._lock:
             self._traffic.admit()
@@ -293,6 +296,11 @@ class AccountTransport:
             raise ValueError("Request không khớp cookie của phiên đang mở.")
         if self._token_expired:
             await self._refresh(self._generation)
+            # The replacement token may already have failed while we waited.
+            if self._token_expired:
+                raise TransportError(
+                    "session_refresh_failed", retry_after=self._refresh_retry_after()
+                )
         headers["cookie"] = self._cookie
         headers["host"] = options.url.host
         for name in ("connection", "keep-alive", "proxy-connection", "upgrade"):
@@ -331,11 +339,15 @@ class AccountTransport:
         ):
             if generation == self._generation:
                 self._token_expired = True
-            if replayed:
-                raise TransportError("session_token_expired", session_refreshed=True)
-            await self._refresh(generation)
+            if not replayed:
+                await self._refresh(generation)
+            if self._token_expired:
+                raise TransportError(
+                    "session_token_expired", retry_after=self._refresh_retry_after()
+                )
             if (
-                options.read_only
+                not replayed
+                and options.read_only
                 and graphql_batch
                 and method == "POST"
                 and isinstance(form, dict)

@@ -108,9 +108,15 @@ def _request_options(request_kwargs: Mapping[str, Any]) -> _RequestOptions:
     )
 
 
-def _check_injected_client(options: _RequestOptions) -> None:
+def _injected_kwargs(
+    options: _RequestOptions, request_kwargs: Mapping[str, Any]
+) -> dict[str, Any]:
     if options.proxy_overridden:
         raise ValueError("Cấu hình proxy khi tạo client, không truyền theo request.")
+    # Omission inherits the client's phase limits. Explicit None disables them.
+    if "timeout" in request_kwargs:
+        return {**options.kwargs, "timeout": options.timeout}
+    return options.kwargs
 
 
 def _request_blocking(
@@ -123,9 +129,8 @@ def _request_blocking(
             raise ValueError("AccountTransport đã sở hữu client cho phiên này.")
         return scoped._request_from_worker(method, options)
     if client is not None:
-        _check_injected_client(options)
         send = client.post if method == "POST" else client.get
-        return send(options.url, timeout=options.timeout, **options.kwargs)
+        return send(options.url, **_injected_kwargs(options, request_kwargs))
     with httpx.Client(
         verify=options.verify,
         proxy=options.proxy,
@@ -147,9 +152,8 @@ async def _request_async(
             raise ValueError("AccountTransport đã sở hữu client cho phiên này.")
         return await scoped._request(method, options)
     if client is not None:
-        _check_injected_client(options)
         send = client.post if method == "POST" else client.get
-        return await send(options.url, timeout=options.timeout, **options.kwargs)
+        return await send(options.url, **_injected_kwargs(options, request_kwargs))
     async with httpx.AsyncClient(
         verify=options.verify,
         proxy=options.proxy,

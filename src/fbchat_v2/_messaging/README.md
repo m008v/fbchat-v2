@@ -95,7 +95,7 @@ Các dependency chính:
 
 ### Bridge E2EE
 
-`bridge-e2ee/go.mod` yêu cầu Go 1.26.10.
+`bridge-e2ee/go.mod` yêu cầu Go 1.26.12.
 
 ```bash
 git submodule update --init --recursive bridge-e2ee/meta
@@ -107,7 +107,11 @@ go build -ldflags="-s -w" -o ../build/fbchat-bridge-e2ee .
 
 Trên Windows, đặt tên file đầu ra là `..\build\fbchat-bridge-e2ee.exe`.
 
-Python tìm binary theo thứ tự `binary_path=`, `FBCHAT_E2EE_BIN`, rồi đường dẫn mặc định trong `build/`. Chỉ khi thiếu file ở đường dẫn mặc định, thư viện mới tự tải asset từ release.
+Python lần lượt xét `binary_path=`, `FBCHAT_E2EE_BIN`, bản build tại chỗ rồi
+cache của bản phát hành. Dùng `FBCHAT_E2EE_SHA256` để chỉ định SHA-256 cho
+bản tự build. Bridge kiểm tra giá trị đó mỗi lần chạy và khởi động lại.
+Cache luôn cần SHA-256 tin cậy. Thiếu SHA-256 hoặc đọc lỗi thì giữ file cũ
+và dừng. File thay thế phải qua xác minh trước khi ghi đè.
 
 ---
 
@@ -155,6 +159,26 @@ Các API async chính:
 | `_message_requests.py` | `await func(...)` |
 
 Các helper blocking có hậu tố `_blocking`. Không có alias `func_async` hoặc `func_sync`.
+
+### Nhận tin và phục hồi kết nối (2.4.2)
+
+- `when` ném ngoại lệ thì bot báo qua `on_error` và xét tiếp các route khác.
+  Với `messageEdit` E2EE, `threadId` là JID cuộc trò chuyện, `isE2EE=true`
+  và `senderJid` là người sửa. `ctx.reply()` trả lời đúng cuộc trò chuyện.
+- Hủy `get_message()` không làm mất tin kế tiếp. Khi listener dừng, lệnh
+  đang chờ được đánh thức. MQTT chỉ lấy lại sequence một lần khi tràn hàng
+  đợi. CONNACK 4/5 khi sửa tin hoặc đổi chủ đề chặn cả HTTP và MQTT dùng
+  chung `AccountTransport` cho đến khi cập nhật phiên.
+- Bot kiểm tra lease trước khi ghi lệnh thay đổi trạng thái sang bridge.
+  Lệnh đã bắt đầu ghi vẫn có thể hoàn tất. Khi khởi động hoặc phục hồi,
+  bridge báo `permanent=true`, `retryable=false` hoặc mã lỗi chưa biết
+  thì bot dừng thử lại.
+- Webhook chỉ giữ chỗ chống trùng và cấp token trả lời khi đã có lượt gửi.
+  Token dùng một lần, hết hạn hoặc đã dùng thì dừng thử lại. Nếu POST có
+  thể đã tới nơi, các lần thử giữ nguyên ID giao và hạn token. Dịch vụ
+  nhận cần khử trùng theo `X-Fbchat-Delivery`.
+- MQTT từ chối batch GraphQL báo lỗi. Nếu chỉ một bản ghi thread tùy chọn
+  bị hỏng, listener vẫn dùng được sequence hợp lệ.
 
 ### Xác nhận tin nhắn trong `MessengerBot` (2.4.1)
 
@@ -405,11 +429,12 @@ import asyncio
 task = asyncio.create_task(listener.connect_mqtt())
 try:
     while True:
-        if task.done():
-            task.result()
         event = await listener.get_message(timeout=30)
-        if event is not None:
-            print(event)
+        if event is None:
+            if listener.connection_state in {"stopped", "auth_required", "fatal"}:
+                break
+            continue
+        print(event)
 finally:
     await listener.disconnect()
     await task
@@ -419,8 +444,16 @@ finally:
 |---|---|
 | `get_last_seq_id()` | Lấy sequence ID ban đầu theo async |
 | `connect_mqtt()` | Đưa vòng lặp `paho-mqtt` blocking sang worker thread |
-| `get_message(timeout=None)` | Lấy event từ queue hoặc trả `None` khi timeout |
+| `get_message(timeout=None)` | Lấy event từ queue hoặc trả `None` khi hết hạn hoặc listener đã dừng và hàng đợi rỗng |
 | `disconnect()` | Dừng client và reconnect loop |
+
+Khi chờ tin, `timeout` tính bằng giây và phải hữu hạn, không âm. Dùng `None` để
+chờ không giới hạn hoặc `0` để kiểm tra hàng đợi ngay. Giá trị âm, `NaN` và
+vô cực gây `ValueError` trước khi lấy tin.
+
+Khi MQTT đang lấy sequence để tạo hàng đợi, các lệnh `get_last_seq_id()` và
+`get_last_seq_id_blocking()` từ luồng khác trả về giá trị gần nhất hoặc `None`
+nếu chưa có. Lượt HTTP cũ hoàn tất muộn không ghi đè kết quả mới.
 
 Event sau khi chuẩn hóa:
 
@@ -437,7 +470,9 @@ Event sau khi chuẩn hóa:
 }
 ```
 
-Listener đọc toàn bộ delta, kiểm tra TLS và dùng queue có giới hạn. Khi queue đầy, nó bỏ event cũ nhất và tăng `droppedMessages` để tránh tích dữ liệu không giới hạn trong RAM.
+Listener đọc toàn bộ delta, kiểm tra TLS và dùng queue có giới hạn. Chỉ khi queue vẫn đầy lúc chèn tin mới, listener mới bỏ event cũ nhất và tăng `droppedMessages`.
+
+Khi listener dừng, `get_message()` và `get_message_blocking(block=True)` đang chờ trả `None`, kể cả khi listener khởi động lại ngay. Lần gọi mới vẫn đọc được các tin còn trong queue. Tin đến sau hạn chờ được giữ cho lần đọc tiếp theo.
 
 `bodyResults` chỉ giữ snapshot để tương thích code cũ. Bot mới cần đọc queue qua `get_message()` để không bỏ lỡ các event đến liên tiếp.
 
@@ -693,7 +728,7 @@ Wrapper giải mã base64 thành bytes và giữ các metadata còn lại trong 
 
 ## 🔐 Standalone E2EE sender
 
-`_send_e2ee.api` là sender blocking dành cho code tương thích cũ. Nó có hai cách dùng:
+`E2EESendAPI` (`_send_e2ee.api`) hỗ trợ cả `send()` và `await asend()`. Khi gửi đồng thời, dùng kết quả trả về của từng lệnh vì `sender.results` là trường debug dùng chung. Sender có hai cách kết nối.
 
 1. Dùng lại bridge của listener.
 2. Khởi chạy bridge riêng và tự kết nối.
@@ -702,26 +737,18 @@ Wrapper giải mã base64 thành bytes và giữ các metadata còn lại trong 
 from fbchat_v2._messaging._send_e2ee import api as E2EESender
 
 sender = E2EESender(listener=listener)
-result = await asyncio.to_thread(
-    sender.send,
-    "100012345678",
-    "Hello",
-)
+result = await sender.asend("100012345678", "Hello")
 ```
 
-Standalone:
+Với sender độc lập, dùng `async with` hoặc `await sender.aconnect()`.
+Quá trình kết nối kiểm tra phiên bản, tính năng của bridge và trạng thái
+sẵn sàng của từng kênh yêu cầu. Khi hủy lúc khởi động, sender chỉ đóng
+bridge của lượt đó và đợi worker kết thúc rồi mới báo hủy.
+Nếu đã gọi `aconnect(enable_e2ee=False)`, hãy đóng sender trước khi kết nối lại để bật E2EE.
 
 ```python
-sender = E2EESender(dataFB=data_fb)
-try:
-    await asyncio.to_thread(sender.connect)
-    result = await asyncio.to_thread(
-        sender.send_to_user,
-        "100012345678",
-        "Hello",
-    )
-finally:
-    await asyncio.to_thread(sender.close)
+async with E2EESender(dataFB=data_fb) as sender:
+    result = await sender.asend_to_user("100012345678", "Hello")
 ```
 
 Ứng dụng async mới nên gọi trực tiếp `listener.send_e2ee_message()`. Sender độc lập có pairing và vòng đời riêng, nên hãy kiểm soát việc tạo thêm bridge process.
@@ -832,7 +859,7 @@ replaced = await _createNotes.recreateNote(
 
 Hàm `func` hỗ trợ `check`, `create`, `delete`, `recreate`. Văn bản hoặc ID note rỗng trả lỗi. Module đặt thời hạn mặc định cho note là 24 giờ.
 
-`recreateNote` xóa note cũ rồi tạo note mới. Nếu bước tạo thất bại, không có rollback phía server để khôi phục note cũ.
+`createNote` và `deleteNote` yêu cầu nội dung và ID là chuỗi có ít nhất một ký tự khác khoảng trắng. `recreateNote` kiểm tra cả hai trước khi xóa. Nếu đã xóa mà bước tạo báo lỗi, kết quả lỗi hoặc ngoại lệ `TransportError` mang cờ `deleted=True`. Server không khôi phục note cũ.
 
 ---
 

@@ -30,6 +30,7 @@ from fbchat_v2._core._utils import (
     formatResults,
     formAll,
     gen_threading_id,
+    messaging_failure,
     post_form_json_async,
 )
 
@@ -78,7 +79,11 @@ def _build_form(
 
 
 def _parse_result(payload: dict[str, Any]) -> dict[str, str]:
-    error = payload.get("error")
+    failure = messaging_failure(payload)
+    if failure is None:
+        return formatResults("success", "Thay đổi tên cuộc trò chuyện thành công.")
+
+    error = failure.get("error")
     if error == 1545012:
         return formatResults(
             "error", "Bạn không thể đổi tên khi không còn là thành viên."
@@ -87,9 +92,8 @@ def _parse_result(payload: dict[str, Any]) -> dict[str, str]:
         return formatResults(
             "error", "Không thể đổi tên cuộc trò chuyện không tồn tại."
         )
-    if error:
-        return formatResults("error", f"Facebook từ chối đổi tên: {error}.")
-    return formatResults("success", "Thay đổi tên cuộc trò chuyện thành công.")
+    detail = f": {error}" if isinstance(error, (str, int)) and error else ""
+    return formatResults("error", f"Facebook từ chối đổi tên{detail}.")
 
 
 async def func(

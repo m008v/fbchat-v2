@@ -10,6 +10,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING
 
@@ -245,6 +246,7 @@ class MessengerBot:
         if self._running:
             raise BotError("Bot đang chạy.")
         self._running = True
+        stopped = threading.Event()
         self.metrics._connection_changed("starting")
         try:
             async with AccountTransport(proxy=self._proxy):
@@ -260,7 +262,12 @@ class MessengerBot:
                     proxy=self._proxy,
                     metrics=self.metrics,
                 )
-                listener._send_permitted = self._lease_valid
+
+                def lease_allows_write() -> bool:
+                    # Worker của lượt cũ không được dùng lease của lần chạy kế tiếp.
+                    return not stopped.is_set() and self._lease_valid()
+
+                listener._send_permitted = lease_allows_write
                 self._listener = listener
                 await self._run_listener(listener, str(session["FacebookID"]))
         except TransportError as error:
@@ -272,6 +279,7 @@ class MessengerBot:
                 self.metrics._connection_changed("fatal")
             raise BotError("Vòng đời bot kết thúc với lỗi.") from None
         finally:
+            stopped.set()
             self._listener = None
             self._running = False
             if self.metrics.snapshot().connection_state not in {
@@ -282,7 +290,7 @@ class MessengerBot:
 
     async def _run_listener(self, listener: listeningE2EEEvent, actor: str) -> None:
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[BotEvent] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[BotEvent, bool]] = asyncio.Queue()
         slots = threading.BoundedSemaphore(self._queue_size)
 
         def forward(raw_event: dict[str, object]) -> None:
@@ -301,7 +309,9 @@ class MessengerBot:
             if not slots.acquire(blocking=False):
                 self.metrics._dropped_event()
                 return
-            loop.call_soon_threadsafe(queue.put_nowait, event)
+            data = raw_event.get("data")
+            upsert = isinstance(data, dict) and data.get("isStandaloneUpsert") is True
+            loop.call_soon_threadsafe(queue.put_nowait, (event, upsert))
 
         listener.on_message(forward)
         worker = asyncio.create_task(listener.connect_mqtt())
@@ -326,10 +336,15 @@ class MessengerBot:
         return parsed.to_bot_message() if parsed is not None else None
 
     async def _consume(
-        self, queue: asyncio.Queue[BotEvent], slots: threading.BoundedSemaphore
+        self,
+        queue: asyncio.Queue[tuple[BotEvent, bool]],
+        slots: threading.BoundedSemaphore,
     ) -> None:
+        # Upsert và insert xử lý tuần tự. Chỉ giữ dấu băm của lệnh đã gọi
+        # để không chặn lệnh thật khi bản tạm không vượt qua điều kiện lọc.
+        provisional: OrderedDict[bytes, tuple[float, set[bytes]]] = OrderedDict()
         while True:
-            event = await queue.get()
+            event, upsert = await queue.get()
             slots.release()
             if not self._lease_valid():
                 continue
@@ -344,7 +359,23 @@ class MessengerBot:
                         except Exception:
                             _LOGGER.warning("Bot message handler failed")
             if self.router.has_handlers and self._lease_valid():
-                await self.router.dispatch(event, self)
+                if event.kind != "message" or event.e2ee or not (upsert or provisional):
+                    await self.router.dispatch(event, self)
+                    continue
+                now = time.monotonic()
+                cutoff = now - listeningE2EEEvent._RECENT_MESSAGE_TTL
+                while provisional and next(iter(provisional.values()))[0] < cutoff:
+                    provisional.popitem(last=False)
+                key = hashlib.sha256(event.message_id.encode("utf-8")).digest()
+                previous = provisional.pop(key, None)
+                handled: set[bytes] | None = previous[1] if previous else None
+                if upsert:
+                    handled = set()
+                await self.router.dispatch(event, self, _handled_commands=handled)
+                if upsert and handled:
+                    provisional[key] = now, handled
+                    if len(provisional) > listeningE2EEEvent._MAX_RECENT_MESSAGE_KEYS:
+                        provisional.popitem(last=False)
 
     def _require_ready_listener(self) -> listeningE2EEEvent:
         listener = self._listener
@@ -799,9 +830,13 @@ class BotManager:
                         _update_lease(client, key, owner, release=False), _REDIS_TIMEOUT
                     )
                 except Exception:
+                    bot._lease_deadline = 0.0
                     raise _LeaseLost("Không gia hạn được lease tài khoản.") from None
                 if not renewed:
+                    bot._lease_deadline = 0.0
                     raise _LeaseLost("Đã mất lease tài khoản.")
+                if bot._lease_deadline == 0.0:
+                    return
                 bot._lease_deadline = started + _LEASE_SECONDS
 
         worker = asyncio.create_task(bot.run())

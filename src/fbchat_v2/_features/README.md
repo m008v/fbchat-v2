@@ -192,7 +192,12 @@ Thành công trả `{"success": 1, "messages": "..."}`. Lỗi GraphQL hoặc tra
 
 ### `_createPost.py`
 
+> **Chỉ dùng với nội dung có thể công khai.** Hàm luôn yêu cầu Facebook đăng
+> công khai và chưa cho chọn đối tượng khác. Kết quả thành công chưa xác nhận
+> ai thực sự xem được bài viết. Hãy kiểm tra đối tượng xem trên Facebook.
+
 ```python
+# Yêu cầu đăng công khai (base_state=EVERYONE).
 result = await _createPost.func(
     data_fb,
     "Bài viết từ fbchat-v2",
@@ -370,7 +375,7 @@ result = await _marketplace.createItem(
     currencyItem="VND",
     decriptionItem="Tình trạng tốt",
     hashtagList=["keyboard", "mechanical"],
-    typeItem="ELECTRONICS",
+    typeItem="Electronics & computers",
     photoIDList=["photo-id"],
     locationSeller={"latitude": 10.776, "longitude": 106.700},
     client=client,
@@ -442,6 +447,20 @@ info = await _all_thread_data.features(
 
 Tên `threadInfomation` giữ nguyên cách viết cũ để tương thích. Lệnh khác trả dict lỗi.
 
+Nếu Facebook không trả danh sách quản trị viên hoặc thành viên, hoặc trả `null`,
+`features()` dùng danh sách rỗng và số đếm `0` cho riêng phần đó. Số đếm phản ánh
+số mục đã tải. `getAdmin` và `exportMemberListToJson` bỏ qua các mục thiếu ID hợp lệ,
+nên số mục xuất được có thể ít hơn.
+
+Tên nhóm và tên thành viên được giữ nguyên nếu là chuỗi. Tên sai kiểu trở thành
+`None` trong Python hoặc `null` trong JSON xuất ra.
+
+`avatarUrl` chỉ nhận URL HTTP hoặc HTTPS tuyệt đối có host, không kèm thông tin
+đăng nhập. URL hợp lệ được giữ nguyên, kể cả chữ ký và thứ tự tham số. Parser
+chỉ kiểm tra cú pháp, không tải ảnh hoặc xác minh máy chủ. URL không hợp lệ
+trở thành `null` trong JSON. Thành viên có ID hợp lệ vẫn được xuất và dữ liệu
+gốc trong `dataGet` không thay đổi.
+
 ### `_changeNameThread.py`
 
 ```python
@@ -507,6 +526,12 @@ removed = await _addAdmin.func(
 
 ## 🌍 Tái sử dụng HTTP client
 
+Thư viện giữ timeout từng pha của client truyền vào, trừ khi endpoint
+đặt timeout riêng cho request. Trong ví dụ này, kết nối có hạn 10 giây.
+Đọc, ghi và chờ lấy kết nối từ pool có hạn 30 giây mỗi pha. Batch đọc
+danh sách thread thử tối đa ba lần khi gặp lỗi mạng hoặc timeout.
+Mỗi lần thử dùng lại các giới hạn trên.
+
 Dùng chung một client khi thực hiện nhiều request:
 
 ```python
@@ -552,6 +577,12 @@ else:
 ```
 
 HTTP 200 không đủ để xác nhận thành công. Facebook có thể đặt lỗi trong GraphQL `errors`, payload lồng nhau hoặc trả field null.
+
+Khi lưu trữ hoặc xóa bài dạng `my_post`, thư viện dùng tài khoản hiện tại
+làm chủ bài trong `story_id`. Mỗi thao tác ghi phải có xác nhận tương ứng.
+Ví dụ, thao tác cảm xúc cần `feedback_react.success=true`. Nếu GraphQL
+báo lỗi thì dữ liệu một phần không đủ để xác nhận. Lệnh quản trị nhóm
+cũng kiểm tra cờ thất bại ở cấp ngoài và trong `payload`.
 
 ---
 

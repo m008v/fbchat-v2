@@ -24,7 +24,12 @@ from typing import Any
 
 import httpx
 
-from fbchat_v2._core._utils import formatResults, formAll, post_form_json_async
+from fbchat_v2._core._utils import (
+    formatResults,
+    formAll,
+    messaging_failure,
+    post_form_json_async,
+)
 
 _URL = "https://www.facebook.com/messaging/save_admins/?dpr=1"
 
@@ -44,17 +49,18 @@ def _build_form(
 
 
 def _parse_result(payload: dict[str, Any], status_choice: bool) -> dict[str, str]:
-    error = payload.get("error")
+    failure = messaging_failure(payload)
+    if failure is None:
+        action = "Thêm" if status_choice else "Gỡ"
+        return formatResults("success", f"{action} quản trị viên thành công.")
+
+    error = failure.get("error")
     if error == 1976004:
         return formatResults("error", "Bạn không phải là quản trị viên.")
     if error == 1357031:
         return formatResults("error", "Chủ đề này không phải là cuộc trò chuyện nhóm.")
-    if error:
-        return formatResults(
-            "error", f"Facebook từ chối cập nhật quyền quản trị: {error}."
-        )
-    action = "Thêm" if status_choice else "Gỡ"
-    return formatResults("success", f"{action} quản trị viên thành công.")
+    detail = f": {error}" if isinstance(error, (str, int)) and error else ""
+    return formatResults("error", f"Facebook từ chối cập nhật quyền quản trị{detail}.")
 
 
 async def func(

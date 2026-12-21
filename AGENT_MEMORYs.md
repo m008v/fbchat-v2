@@ -1,5 +1,11 @@
 # Agent Memories
 
+## 2026-12-21 — Đồng bộ bản 2.4.2 từ GitHub Draft Release
+
+- Lấy 73 file trong `src/fbchat_v2` cùng README hai ngôn ngữ, CHANGELOG và LICENSE từ sdist của draft 490775975, workflow Release 50740160055, tag v2.4.2 tại 273de61. Giữ cấu hình build riêng của nhánh. Đối chiếu SHA256SUMS-python, hai chứng thực GitHub cho gói Python và năm checksum bridge nhúng trong gói.
+- Cập nhật phiên bản, PACKAGING.md và các test về checksum, thứ tự import, webhook. Bỏ mock thay toàn bộ asyncio.sleep để heartbeat và retry chạy với thời gian thực.
+- Compileall, Ruff, Black, mypy và 17 test packaging đạt. Build đối chứng có metadata và 73 file package khớp bản chính thức. Twine strict và cài sạch đạt. Mỗi gói chính thức qua 220 test chọn lọc sau khi đổi đường dẫn import trong bản sao test tạm. Không dùng bản build đối chứng để phát hành.
+
 ## 2026-12-15 — Xác nhận phát hành PyPI và GitHub Release v2.4.1 thành công
 
 - Công khai GitHub Release `v2.4.1` (`482067703`) làm bản `Latest` và upload

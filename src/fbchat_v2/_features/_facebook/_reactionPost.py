@@ -30,6 +30,7 @@ from typing import Any
 import httpx
 
 from fbchat_v2._core._utils import formAll, generate_client_id, post_form_json_async
+from fbchat_v2._features._facebook._mutation import mutation_node
 
 _URL = "https://www.facebook.com/api/graphql/"
 _DOC_ID = 27646120298312844
@@ -113,14 +114,12 @@ def _build_form(
 
 
 def _parse_result(payload: dict[str, Any], is_undo: bool) -> dict[str, Any]:
-    errors = payload.get("errors") or []
-    if errors and isinstance(errors, list):
-        message = errors[0].get("message") if isinstance(errors[0], dict) else None
-        return {"error": 1, "messages": message or "Facebook không phản hồi hợp lệ."}
-
-    data = payload.get("data")
-    if not isinstance(data, dict) or not data.get("feedback_react"):
-        return {"error": 1, "messages": "Facebook không xác nhận thao tác cảm xúc."}
+    node, message = mutation_node(payload, "feedback_react")
+    if node.get("success") is not True:
+        return {
+            "error": 1,
+            "messages": message or "Facebook không xác nhận thao tác cảm xúc.",
+        }
 
     action_text = "Gỡ reaction" if is_undo else "Thả reaction"
     return {"success": 1, "messages": f"{action_text} thành công!"}

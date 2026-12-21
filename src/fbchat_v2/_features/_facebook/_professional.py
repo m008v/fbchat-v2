@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from fbchat_v2._core._utils import formAll, post_form_json_async
+from fbchat_v2._features._facebook._mutation import mutation_node
 
 GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 
@@ -57,77 +58,23 @@ def _build_request(dataFB: dict[str, Any], enabled: bool) -> dict[str, Any]:
 
 
 def _parse_response(payload: dict[str, Any], enabled: bool) -> dict[str, Any]:
-    action = "Bật" if enabled else "Tắt"
-    errors = payload.get("errors") or []
-    message = (
-        errors[0].get("message")
-        if isinstance(errors, list) and errors and isinstance(errors[0], dict)
-        else None
+    name = (
+        "profile_plus_onboarding_dialog_transition"
+        if enabled
+        else "profile_plus_rollback"
     )
-    if errors:
+    node, message = mutation_node(payload, name)
+    if node.get("success") is not True:
         return {
             "error": 1,
-            "messages": message or "Facebook từ chối thay đổi chế độ chuyên nghiệp.",
+            "messages": message
+            or "Facebook không xác nhận thay đổi chế độ chuyên nghiệp.",
         }
-
-    data = payload.get("data")
-    if isinstance(data, dict):
-        # Persisted-doc revisions có thể đổi hậu tố root; chỉ chấp nhận đúng họ
-        # profile_plus/professional và một node xác nhận không rỗng.
-        for node_name, node in data.items():
-            normalized_name = str(node_name).casefold()
-            expected_name = (
-                "profile_plus" in normalized_name or "professional" in normalized_name
-            )
-            if expected_name and _is_confirmed_node(node):
-                return {
-                    "success": 1,
-                    "messages": f"{action} trang cá nhân chuyên nghiệp thành công!",
-                }
-
+    action = "Bật" if enabled else "Tắt"
     return {
-        "error": 1,
-        "messages": "Facebook không xác nhận thay đổi chế độ chuyên nghiệp.",
+        "success": 1,
+        "messages": f"{action} trang cá nhân chuyên nghiệp thành công!",
     }
-
-
-def _is_confirmed_node(value: Any) -> bool:
-    if not isinstance(value, dict) or not value:
-        return False
-    for field in ("success", "status"):
-        if field in value and not _is_success_value(value[field]):
-            return False
-    for field in ("error", "error_message"):
-        if field in value and _is_nonempty(value[field]):
-            return False
-    return any(
-        field not in {"__typename", "client_mutation_id", "error", "error_message"}
-        and _is_nonempty(field_value)
-        for field, field_value in value.items()
-    )
-
-
-def _is_nonempty(value: Any) -> bool:
-    if value is None or value is False:
-        return False
-    if isinstance(value, (dict, list, tuple, set, str)):
-        return bool(value)
-    return value != 0
-
-
-def _is_success_value(value: Any) -> bool:
-    if value is None or value is False:
-        return False
-    if isinstance(value, str):
-        return value.strip().casefold() not in {
-            "",
-            "0",
-            "error",
-            "failed",
-            "failure",
-            "false",
-        }
-    return value != 0
 
 
 async def func(

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any, TypedDict
 
+from fbchat_v2._core._http import TimeoutValue
+
 
 class DataFB(TypedDict):
     """Session data trả về từ ``dataGetHome()``.
@@ -52,11 +54,14 @@ class ErrorResponse(_ErrorResponseOptional):
     error: int  # always 1
 
 
-class RequestKwargs(TypedDict):
+class _RequestKwargsOptional(TypedDict, total=False):
+    timeout: TimeoutValue
+
+
+class RequestKwargs(_RequestKwargsOptional):
     """Cấu trúc dict trả về từ ``mainRequests()`` cho HTTP transport dùng chung."""
 
     headers: dict[str, str]
-    timeout: int
     url: str
     data: dict[str, Any]
     cookies: dict[str, str]

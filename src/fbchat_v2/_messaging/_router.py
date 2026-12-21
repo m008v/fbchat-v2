@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
@@ -362,11 +363,19 @@ def parse_bridge_event(
             else _positive_int64(raw_thread)
         )
         is_e2ee = bool(data.get("isE2EE")) or isinstance(edit_target, str)
+        if is_e2ee and not isinstance(edit_target, str):
+            return None
+        sender_id = _sender_str(data.get("senderId"))
+        sender_jid = _valid_chat_jid(data.get("senderJid")) or ""
+        if not include_self and _is_self_sender(sender_id, sender_jid, actor):
+            return None
         return BotEvent(
             account=account,
             kind="edit",
             target=edit_target,
             message_id=message_id,
+            sender_id=sender_id,
+            sender_jid=sender_jid,
             text=_clean_str(data.get("newText")),
             edit_count=_non_negative_int(data.get("editCount")),
             timestamp_ms=_non_negative_int(data.get("timestampMs")) or envelope_ts,
@@ -1044,6 +1053,7 @@ class BotRouter:
         *,
         _outer_middlewares: tuple[Middleware, ...] = (),
         _outer_error_handler: ErrorHandler | None = None,
+        _handled_commands: set[bytes] | None = None,
     ) -> int:
         """Phân phối event qua các route khớp và trả về số route đã chạy."""
         matched, _ = await self._dispatch_internal(
@@ -1051,6 +1061,7 @@ class BotRouter:
             bot,
             outer_middlewares=_outer_middlewares,
             outer_error_handler=_outer_error_handler,
+            handled_commands=_handled_commands,
         )
         return matched
 
@@ -1061,6 +1072,7 @@ class BotRouter:
         *,
         outer_middlewares: tuple[Middleware, ...],
         outer_error_handler: ErrorHandler | None,
+        handled_commands: set[bytes] | None,
     ) -> tuple[int, bool]:
         middlewares = outer_middlewares + tuple(self._middlewares)
         error_handler = (
@@ -1071,7 +1083,13 @@ class BotRouter:
         matched = 0
 
         for route in self._routes:
-            if route.kind != event.kind or not route.predicate(event):
+            if route.kind != event.kind:
+                continue
+            try:
+                if not route.predicate(event):
+                    continue
+            except Exception as exc:
+                await self._report_error(BotContext(bot, event), exc, error_handler)
                 continue
             command = ""
             args: tuple[str, ...] = ()
@@ -1087,7 +1105,9 @@ class BotRouter:
                 args=args,
                 raw_args=raw_args,
             )
-            await self._invoke_chain(ctx, route.handler, middlewares, error_handler)
+            await self._invoke_chain(
+                ctx, route, middlewares, error_handler, handled_commands
+            )
             matched += 1
             if route.stop_on_match:
                 return matched, True
@@ -1098,6 +1118,7 @@ class BotRouter:
                 bot,
                 outer_middlewares=middlewares,
                 outer_error_handler=error_handler,
+                handled_commands=handled_commands,
             )
             matched += child_matched
             if stopped:
@@ -1108,12 +1129,24 @@ class BotRouter:
     @staticmethod
     async def _invoke_chain(
         ctx: BotContext,
-        handler: EventHandler,
+        route: _Route,
         middlewares: tuple[Middleware, ...],
         error_handler: ErrorHandler | None,
+        handled_commands: set[bytes] | None,
     ) -> None:
+        key = None
+        if handled_commands is not None and ctx.command:
+            key = hashlib.sha256(
+                repr((id(route), ctx.command, ctx.raw_args)).encode("utf-8")
+            ).digest()
+            if key in handled_commands:
+                return
+
         async def terminal() -> None:
-            await handler(ctx)
+            # Chỉ ghi nhận lệnh sau khi predicate và middleware cho phép chạy.
+            if handled_commands is not None and key is not None:
+                handled_commands.add(key)
+            await route.handler(ctx)
 
         next_call: NextCallable = terminal
         for middleware in reversed(middlewares):
@@ -1142,10 +1175,16 @@ class BotRouter:
         try:
             await next_call()
         except Exception as exc:
-            if error_handler is not None:
-                try:
-                    await error_handler(ctx, exc)
-                    return
-                except Exception:
-                    _LOGGER.warning("Bot error handler failed for %s", ctx.event.kind)
-            _LOGGER.warning("Bot event handler failed for %s", ctx.event.kind)
+            await BotRouter._report_error(ctx, exc, error_handler)
+
+    @staticmethod
+    async def _report_error(
+        ctx: BotContext, exc: Exception, error_handler: ErrorHandler | None
+    ) -> None:
+        if error_handler is not None:
+            try:
+                await error_handler(ctx, exc)
+                return
+            except Exception:
+                _LOGGER.warning("Bot error handler failed for %s", ctx.event.kind)
+        _LOGGER.warning("Bot event handler failed for %s", ctx.event.kind)
