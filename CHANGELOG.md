@@ -9,7 +9,9 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
-### Fixed (2.4.2)
+## [2.4.2] - 2026-12-21
+
+### Fixed
 
 - Trong Docker, tài khoản `fbchat` đọc được checksum của Go bridge khi khởi động.
   Docker bỏ qua thư mục `.tmp` trong cây Go bridge khi tạo build context.
@@ -966,7 +968,8 @@ và phát hành các file tĩnh từ nhánh `main`.
 
 ---
 
-[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.1...HEAD
+[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.2...HEAD
+[2.4.2]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.2
 [2.4.1]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.1
 [2.4.0]: https://github.com/m008v/fbchat-v2/compare/v2.3.6...v2.4.0
 [2.3.6]: https://github.com/m008v/fbchat-v2/compare/v2.3.5...v2.3.6

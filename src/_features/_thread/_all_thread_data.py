@@ -252,6 +252,11 @@ def _avatar_url(value: object) -> str | None:
             or any(ch in url.path or ch in url.fragment for ch in "[]")
         ):
             return None
+        # Một số bản Python bỏ qua phần thừa quanh [host] khi đọc hostname.
+        if ("[" in url.netloc or "]" in url.netloc) and not re.fullmatch(
+            r"\[[^\[\]]+\](?::[0-9]+)?", url.netloc
+        ):
+            return None
         if ":" in host or re.fullmatch(r"[0-9.]+", host):
             ip_address(host)
         else:

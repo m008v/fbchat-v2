@@ -321,6 +321,9 @@ async def _export_member_with_avatar(url):
         "https://bad%20host/photo",
         "https://[invalid]/photo",
         "https://[::1]junk/photo",
+        "https://[::1]junk:443/photo",
+        "https://cdn[::1]/photo",
+        "https://[::1]]/photo",
         "https://999.1.2.3/photo",
         "https://cdn.example.test:/photo",
         "https://cdn.example.test:0/photo",
@@ -350,6 +353,8 @@ async def test_invalid_avatar_url_only_removes_the_url(url):
         "http://cdn.example.test:8080/photo",
         "https://ảnh.example.test/đại-diện",
         "https://[2001:db8::1]/image",
+        "https://[2001:DB8::1]:8443/photo?sig=x%2fY%2B+Z&v=2&v=1",
+        "http://[::ffff:192.0.2.128]:8080/photo",
         "https://cdn.example.test/a%5B1%5D?sig=%23value#preview",
     ],
 )

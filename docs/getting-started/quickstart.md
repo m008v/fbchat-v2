@@ -14,8 +14,8 @@ Trong trang này:
 - [Session storage](#session-storage)
 - [Chạy bot dài hạn](#chạy-bot-dài-hạn)
 
-Dùng Python 3.10 trở lên. Các lệnh cài từ PyPI dùng `fbchat-v2` 2.4.1.
-Để thử bản nguồn `2.4.2`, làm theo mục [Làm việc với source](#làm-việc-với-source) và build Go bridge từ cùng checkout.
+Dùng Python 3.10 trở lên. Các lệnh cài từ PyPI dùng `fbchat-v2` 2.4.2.
+Để chạy từ mã nguồn, làm theo mục [Làm việc với source](#làm-việc-với-source) và build Go bridge từ cùng checkout.
 Đây là API Facebook không chính thức; endpoint, token HTML, GraphQL `doc_id`,
 payload MQTT và protocol E2EE có thể đổi mà không báo trước.
 
@@ -27,7 +27,7 @@ nhạy cảm. Không đưa chúng vào issue, log, dữ liệu test hoặc commi
 Cài CLI và Go bridge trước khi tạo bot.
 
 ```bash
-python -m pip install "fbchat-v2[encrypted-storage]==2.4.1"
+python -m pip install "fbchat-v2[encrypted-storage]==2.4.2"
 fbchat bridge install
 fbchat init my-bot
 cd my-bot
@@ -77,7 +77,7 @@ trả lời `/ping` trong đúng hội thoại đó.
 ## Cài package và kiểm tra session
 
 ```bash
-python -m pip install "fbchat-v2==2.4.1"
+python -m pip install "fbchat-v2==2.4.2"
 ```
 
 Đặt cookie vào biến môi trường `FB_COOKIES` trên máy của bạn. Trong PowerShell:
@@ -292,7 +292,7 @@ storage = FileSessionStorage("src/config.json", key="cookies")
 data_fb = await dataGetHome(storage=storage)
 ```
 
-Từ bản nguồn `2.4.2`, `FileSessionStorage` đọc được JSON UTF-8 có hoặc không có BOM.
+Từ bản `2.4.2`, `FileSessionStorage` đọc được JSON UTF-8 có hoặc không có BOM.
 `load()` trả `None` nếu không lấy được cookie. Khi file đã tồn tại nhưng không
 đọc được hoặc nội dung không phải một đối tượng JSON, `save()` và `clear()`
 báo `SessionStorageError` và giữ nguyên file. Lỗi I/O khi ghi hoặc thay file cũng
