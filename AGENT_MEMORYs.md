@@ -1,5 +1,11 @@
 # Agent Memories
 
+## 2026-12-21 — Đã phát hành 2.4.2 trên GitHub và PyPI
+
+- GitHub Release 490775975 đã công khai, đặt làm Latest và có chín file. Tag v2.4.2 trỏ tới 273de61. Nhánh pypi đã nhận mã gói ở d49aebf. CI main 50739797210, CI tag 50740159966 và Release 50740160055 đều đạt.
+- Đã tải đúng hai gói chính thức lên PyPI và kiểm tra lại qua API dự án, Simple và tải xuống trực tiếp. Từng byte trùng GitHub, không yanked. Wheel có SHA-256 `e54b515fd82217ffb929b34047cb70a39e3cbdc92752d2dea279ff3ce33c032f`, sdist có SHA-256 `b6e5274f877468f77bfa24bf1e91a1cf58abbe772130dc884d07ea4f08ee999e`.
+- Cài mới từ PyPI với encrypted-storage, redis-storage và webhook. CLI báo 2.4.2, 73 file khớp wheel. Chạy lại trực tiếp sau khi trình kiểm thử chạm giới hạn 600 giây, `fbchat bridge install` với cache trống kiểm đúng checksum của binary Windows amd64 và RPC đạt. Chưa thử Messenger thật.
+
 ## 2026-12-21 — Đồng bộ bản 2.4.2 từ GitHub Draft Release
 
 - Lấy 73 file trong `src/fbchat_v2` cùng README hai ngôn ngữ, CHANGELOG và LICENSE từ sdist của draft 490775975, workflow Release 50740160055, tag v2.4.2 tại 273de61. Giữ cấu hình build riêng của nhánh. Đối chiếu SHA256SUMS-python, hai chứng thực GitHub cho gói Python và năm checksum bridge nhúng trong gói.
