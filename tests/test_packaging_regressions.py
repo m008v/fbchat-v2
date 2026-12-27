@@ -116,7 +116,7 @@ class _StreamResponse:
 
 
 def test_public_namespace_and_version_are_stable() -> None:
-    assert fbchat_v2.__version__ == version("fbchat-v2") == "2.4.2"
+    assert fbchat_v2.__version__ == version("fbchat-v2") == "2.4.3"
     assert callable(_unFriend.func)
     assert callable(_get_user_info.func)
     assert ListeningEventDirect is listeningEvent
@@ -216,6 +216,7 @@ def test_srp_bridge_modules_and_dag_are_intact() -> None:
         "_bridge_errors",
         "_bridge_event_queue",
         "_bridge_binary",
+        "_bridge_pipes",
         "_bridge_process",
         "_bridge_watchdog",
         "_listening_e2ee",
@@ -411,7 +412,7 @@ def test_cli_entrypoint_and_starter_template(
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["--version"])
     assert exc_info.value.code == 0
-    assert capsys.readouterr().out.strip() == "fbchat 2.4.2"
+    assert capsys.readouterr().out.strip() == "fbchat 2.4.3"
 
     target_dir = tmp_path / "sample-bot"
     assert cli.main(["init", str(target_dir)]) == 0
@@ -454,10 +455,10 @@ def test_explicit_reconnect_policy_requires_structured_bridge_status(
     bridge._reconnect_policy = fbchat_v2.ReconnectPolicy()
     hello = {
         "protocolVersion": 1,
-        "bridgeVersion": "2.4.2",
+        "bridgeVersion": "2.4.3",
         "capabilities": sorted(e2ee._BRIDGE_REQUIRED_CAPABILITIES),
     }
-    monkeypatch.setattr(e2ee, "BRIDGE_RELEASE_VERSION", "2.4.2")
+    monkeypatch.setattr(e2ee, "BRIDGE_RELEASE_VERSION", "2.4.3")
     monkeypatch.setattr(bridge, "call_blocking", lambda *args, **kwargs: hello)
 
     with pytest.raises(e2ee.BridgeError, match="structuredConnectionStatus"):
@@ -489,32 +490,32 @@ def test_bridge_checksum_state_is_consistent(
 ) -> None:
     expected_digests = {
         "fbchat-bridge-e2ee-darwin-amd64": (
-            "17e0ee706ae7618e6d3d1931cd2859be8a2a25002ed9ec8a3a358a841fad2b42"
+            "f8853367e7adc7bd773f6bcfc4a7a438c47270d6fd7e05f081491def051ac4d3"
         ),
         "fbchat-bridge-e2ee-darwin-arm64": (
-            "783a130deb40276d3f9353ebdc5da75a3b164bcb08b5643d2d4d98d97dbb6e28"
+            "41cd96df5474e0b9571660f1964b773e641ed3aa9c65445acc9d09462091e28b"
         ),
         "fbchat-bridge-e2ee-linux-amd64": (
-            "31f85d97fb63b4b0339bb8e51d9568bb47dd00657386558805ad167b742a36c6"
+            "a1616b158eb0affd36711b5b667907f2384952f8d9e7fadca8cc97f415e81f61"
         ),
         "fbchat-bridge-e2ee-linux-arm64": (
-            "feb4cd31f50bf2bfcb526785a3a35ffe9e5e7ef369901897e829f6feb2d39ccd"
+            "b2d455101ed608cbb86a3ecd2977b27480908d2c9ea0e826e1f7246a00695c27"
         ),
         "fbchat-bridge-e2ee-windows-amd64.exe": (
-            "efbd59df0d523be74d0bfa90c563cf037c93f8a1dad508f5935bb45121e3fd0b"
+            "68a52416d398314a71538e0f6929df39a63e0e3750c349933de2a567e665d9f2"
         ),
     }
     assert e2ee._BRIDGE_RELEASE_REPOSITORY == "m008v/fbchat-v2"
     binary_name = "fbchat-bridge-e2ee-windows-amd64.exe"
     monkeypatch.delenv("FBCHAT_E2EE_SHA256", raising=False)
 
-    assert e2ee.BRIDGE_RELEASE_VERSION == fbchat_v2.__version__ == "2.4.2"
+    assert e2ee.BRIDGE_RELEASE_VERSION == fbchat_v2.__version__ == "2.4.3"
     assert e2ee.BRIDGE_SHA256 == expected_digests
     assert set(e2ee.BRIDGE_SHA256) == EXPECTED_BRIDGE_ASSETS
     for digest in e2ee.BRIDGE_SHA256.values():
         assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert e2ee._release_version_and_digest(binary_name) == (
-        "2.4.2",
+        "2.4.3",
         expected_digests[binary_name],
     )
 
@@ -526,7 +527,7 @@ def test_namespaced_checkout_resolves_source_and_installed_paths(
     module_path.parent.mkdir(parents=True)
     module_path.touch()
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "fbchat-v2"\nversion = "2.4.2"\n', encoding="utf-8"
+        '[project]\nname = "fbchat-v2"\nversion = "2.4.3"\n', encoding="utf-8"
     )
 
     monkeypatch.setattr(e2ee, "__file__", str(module_path))
@@ -536,21 +537,21 @@ def test_namespaced_checkout_resolves_source_and_installed_paths(
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))
 
     assert e2ee._is_source_checkout() is True
-    assert e2ee._expected_package_version() == "2.4.2"
+    assert e2ee._expected_package_version() == "2.4.3"
     assert e2ee._default_binary_path() == (
         tmp_path / "build" / "fbchat-bridge-e2ee.exe"
     )
 
     (tmp_path / "pyproject.toml").unlink()
-    monkeypatch.setattr(e2ee, "_PACKAGE_VERSION", "2.4.2")
+    monkeypatch.setattr(e2ee, "_PACKAGE_VERSION", "2.4.3")
     assert e2ee._is_source_checkout() is False
-    assert e2ee._expected_package_version() == "2.4.2"
+    assert e2ee._expected_package_version() == "2.4.3"
     assert e2ee._default_binary_path() == (
         tmp_path
         / "cache"
         / "fbchat-v2"
         / "bridge"
-        / "v2.4.2"
+        / "v2.4.3"
         / "fbchat-bridge-e2ee.exe"
     )
 
@@ -558,7 +559,7 @@ def test_namespaced_checkout_resolves_source_and_installed_paths(
 def test_download_bridge_accepts_canonical_release_owner(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    version_number = "2.4.2"
+    version_number = "2.4.3"
     binary_name = "fbchat-bridge-e2ee-windows-amd64.exe"
     content = b"verified bridge payload"
     expected_digest = hashlib.sha256(content).hexdigest()

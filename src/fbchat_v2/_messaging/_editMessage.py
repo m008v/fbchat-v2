@@ -37,6 +37,7 @@ from fbchat_v2._core._utils import (
     gen_threading_id,
     json_minimal,
 )
+from fbchat_v2._messaging._mqtt_client import connack_rc, mqtt_client_options
 from fbchat_v2._messaging._mqtt_proxy import configure_mqtt_proxy, parse_mqtt_proxy
 
 APP_ID = "2220391788200892"
@@ -126,12 +127,7 @@ def _make_mqtt_client(
 
     host = f"wss://{MQTT_HOST}/chat?region=eag&sid={session_id}"
     parsed_host = urlparse(host)
-    client = mqtt.Client(
-        client_id="mqttwsclient",
-        clean_session=True,
-        protocol=mqtt.MQTTv31,
-        transport="websockets",
-    )
+    client = mqtt.Client(**mqtt_client_options())
     client.tls_set(cert_reqs=ssl.CERT_REQUIRED, tls_version=ssl.PROTOCOL_TLS_CLIENT)
     client.tls_insecure_set(False)
     if proxy is not None:
@@ -179,8 +175,13 @@ def _publish_ls_requests(
     client = _make_mqtt_client(dataFB, proxy=effective_proxy)
 
     def on_connect(
-        client: mqtt.Client, userdata: Any, flags: Any, rc: Any, properties: Any = None
+        client: mqtt.Client,
+        userdata: Any,
+        flags: Any,
+        reason_code: object,
+        properties: object | None = None,
     ) -> None:
+        rc = connack_rc(reason_code)
         if not _rc_success(rc):
             if transport is not None and rc in (4, 5):
                 transport._require_auth()
@@ -210,8 +211,15 @@ def _publish_ls_requests(
         if state["published"] >= len(contexts):
             published.set()
 
-    def on_disconnect(client: mqtt.Client, userdata: Any, rc: Any, *args: Any) -> None:
-        reason = args[0] if args else rc
+    def on_disconnect(
+        client: mqtt.Client,
+        userdata: Any,
+        disconnect_flags: object,
+        reason_code: object | None = None,
+        properties: object | None = None,
+    ) -> None:
+        # Paho 1.x passes the disconnect code directly as the third argument.
+        reason = disconnect_flags if reason_code is None else reason_code
         if not _rc_success(reason) and not published.is_set():
             state["errors"].append(f"MQTT disconnected before publish: {reason}")
             connected.set()

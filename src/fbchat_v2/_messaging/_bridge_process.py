@@ -38,6 +38,7 @@ from fbchat_v2._messaging._bridge_errors import (
     _validate_bridge_hello,
 )
 from fbchat_v2._messaging._bridge_event_queue import _BridgeEventQueue, _recovery_marker
+from fbchat_v2._messaging._bridge_pipes import close_process_pipes, request_eof
 from fbchat_v2._messaging._bridge_redaction import (
     _is_valid_bridge_event,
     _redact_bridge_text,
@@ -135,6 +136,7 @@ class _BridgeRPCProcess:
         self._reader: threading.Thread
         self._stderr_thread: threading.Thread
         self._writer: threading.Thread
+        self._pipe_threads: list[threading.Thread] = []
         self._writer_queue: Queue[_WriteRequest | None]
         self._watchdog_thread: threading.Thread | None = None
         self._connect_cfg: dict[str, Any] = {}
@@ -217,7 +219,6 @@ class _BridgeRPCProcess:
         # Đọc file ngoài khóa để close() có thể hủy lượt khởi động đang chờ.
         self._verify_binary()
         proc: subprocess.Popen[bytes] | None = None
-        started_threads: list[threading.Thread] = []
         try:
             with self._state_lock:
                 if self._closed or self._stop_event.is_set() or self._terminal_reason:
@@ -238,6 +239,7 @@ class _BridgeRPCProcess:
                 with self._rpc_condition:
                     self._timed_out_generation = None
                 self._proc = proc
+                self._pipe_threads = []
                 self._writer_queue = Queue()
                 self._write_lock = threading.Lock()
                 self._reader = threading.Thread(
@@ -258,20 +260,15 @@ class _BridgeRPCProcess:
                     daemon=True,
                     name=f"bridge-writer-{generation}",
                 )
-                self._reader.start()
-                started_threads.append(self._reader)
-                self._stderr_thread.start()
-                started_threads.append(self._stderr_thread)
-                self._writer.start()
-                started_threads.append(self._writer)
+                for worker in (self._reader, self._stderr_thread, self._writer):
+                    worker.start()
+                    self._pipe_threads.append(worker)
                 return generation
         except BaseException:
             # Popen đã thành công nhưng khởi tạo reader có thể vẫn lỗi (ví dụ
             # runtime từ chối tạo thread). Không được để subprocess mồ côi.
             if proc is not None:
                 self._terminate_process(proc, graceful_timeout=0.0)
-            for thread in started_threads:
-                thread.join(timeout=1.0)
             raise
 
     # ------------------------------------------------------------------
@@ -516,6 +513,9 @@ class _BridgeRPCProcess:
                 if pending is not None:
                     pending[1].put(msg)
         except (OSError, ValueError) as exc:
+            # A terminal event callback may have closed this reader's own pipe.
+            if self._stop_event.is_set() and getattr(proc.stdout, "closed", False):
+                return
             detail = (
                 _redact_bridge_text(str(exc)) if self._log_stderr else "details hidden"
             )
@@ -963,31 +963,44 @@ class _BridgeRPCProcess:
                     raise BridgeError("bridge process is closing") from exc
 
     def _terminate_process(
-        self, proc: subprocess.Popen[bytes], *, graceful_timeout: float = 1.0
+        self,
+        proc: subprocess.Popen[bytes],
+        *,
+        graceful_timeout: float = 1.0,
+        send_eof: bool = False,
     ) -> None:
         with self._state_lock:
-            current_proc = getattr(self, "_proc", None)
-            generation = self._generation if current_proc is proc else None
-            writer_queue = self._writer_queue if current_proc is proc else None
+            current = getattr(self, "_proc", None) is proc
+            generation = self._generation if current else None
+            writer_queue = self._writer_queue if current else None
+            workers = self._pipe_threads if current else ()
+            write_lock = self._write_lock if current and send_eof else None
         if writer_queue is not None:
             writer_queue.put(None)
-        if proc.poll() is not None:
-            if generation is not None:
-                self._fail_pending_generation(generation, "bridge terminated")
-            return
         try:
+            if proc.poll() is not None:
+                return
+            if write_lock is not None and request_eof(
+                proc,
+                write_lock,
+                lock_timeout=self.CLOSE_WRITE_LOCK_TIMEOUT,
+                exit_timeout=self.CLOSE_GRACEFUL_TIMEOUT,
+            ):
+                return
             proc.terminate()
             proc.wait(timeout=graceful_timeout)
         except (OSError, subprocess.TimeoutExpired):
             try:
                 proc.kill()
-            except OSError:
-                return
-            try:
                 proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                if proc.poll() is None:
+                    _safe_print(
+                        f"[bridge] child shutdown failed ({type(exc).__name__})",
+                        file=sys.stderr,
+                    )
         finally:
+            close_process_pipes(proc, workers)
             if generation is not None:
                 self._fail_pending_generation(generation, "bridge terminated")
 
@@ -1003,31 +1016,7 @@ class _BridgeRPCProcess:
         with self._rpc_condition:
             self._rpc_condition.notify_all()
 
-        with self._state_lock:
-            writer_queue = self._writer_queue
-            write_lock = self._write_lock
-        writer_queue.put(None)
-
-        if proc.poll() is None:
-            acquired_write_lock = write_lock.acquire(
-                timeout=self.CLOSE_WRITE_LOCK_TIMEOUT
-            )
-            if acquired_write_lock:
-                try:
-                    if proc.stdin:
-                        proc.stdin.close()
-                except Exception:  # noqa: BLE001
-                    pass
-                finally:
-                    write_lock.release()
-            else:
-                self._terminate_process(proc, graceful_timeout=0.0)
-            if proc.poll() is None:
-                try:
-                    proc.wait(timeout=self.CLOSE_GRACEFUL_TIMEOUT)
-                except subprocess.TimeoutExpired:
-                    self._terminate_process(proc, graceful_timeout=0.0)
-
+        self._terminate_process(proc, graceful_timeout=0.0, send_eof=True)
         if watchdog is not None and watchdog is not threading.current_thread():
             watchdog.join(timeout=(2 * self.HEALTH_RPC_TIMEOUT) + 1.0)
         with self._state_lock:

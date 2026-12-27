@@ -291,11 +291,11 @@ class _BridgeProcess(_BridgeRPCProcess):
         )
 
     def _retire_current_generation(self) -> None:
-        try:
-            proc, generation = self._snapshot_process()
-        except BridgeError:
-            # The process already exited or close() owns shutdown.
-            return
+        with self._state_lock:
+            if self._closed or self._stop_event.is_set():
+                return
+            # Even a child that has already exited still has parent-side pipes.
+            proc, generation = self._proc, self._generation
         # Keep RPCs blocked after the transaction even if termination fails.
         self._taint_generation(proc, generation)
         self._terminate_process(proc)

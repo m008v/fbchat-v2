@@ -15,6 +15,7 @@ from fbchat_v2._core._http import (
     _ACTIVE_TRANSPORT,
     _SESSION_HOSTS,
     _RequestOptions,
+    _socks_hooks,
     normalize_proxy,
 )
 from fbchat_v2._core._session import _build_home_request, _parse_home_response
@@ -102,6 +103,7 @@ class AccountTransport:
         client = httpx.AsyncClient(
             http2=self._http2,
             proxy=self._proxy,
+            event_hooks=_socks_hooks(self._proxy),
             trust_env=False,
             limits=httpx.Limits(
                 max_connections=16, max_keepalive_connections=8, keepalive_expiry=60

@@ -1,5 +1,12 @@
 # Agent Memories
 
+## 2026-12-28 - Đồng bộ 2.4.3 từ GitHub Draft Release
+
+- Lấy 75 file package, README hai ngôn ngữ, CHANGELOG và LICENSE từ sdist chính thức của draft 499927508. Giữ cấu hình đóng gói riêng. Bổ sung `_bridge_pipes.py` và `_mqtt_client.py`. Metadata, bản ghi checksum trong test và cấu hình pytest khớp phiên bản mới.
+- Tag `v2.4.3` trỏ đến `3645fdb`. CI main 52159431135 và CI tag 52159743867 cùng đạt 13/13 job. Release 52159743703 đạt 21/21. Đã đối chiếu chín file với digest GitHub, hai manifest, checksum nhúng, xác minh attestation của năm bridge, wheel, sdist và SHA256SUMS-python.
+- Compileall, Ruff, Black, mypy, 17 test nhánh pypi, build đối chứng, Twine strict và UTF-8 đạt. 75 file package và metadata đối chứng trùng bản chính thức. Mỗi bản cài từ wheel và sdist chính thức đạt 17 test đóng gói và 373 test chọn lọc với `-W error` trong môi trường riêng. Bridge macOS ARM64 đạt RPC và kiểm thử đóng, khởi động lại.
+- Chỉ dùng hai artifact nguyên bản của GitHub khi công bố lên PyPI. Chưa dùng tài khoản Facebook thật.
+
 ## 2026-12-21 — Đã phát hành 2.4.2 trên GitHub và PyPI
 
 - GitHub Release 490775975 đã công khai, đặt làm Latest và có chín file. Tag v2.4.2 trỏ tới 273de61. Nhánh pypi đã nhận mã gói ở d49aebf. CI main 50739797210, CI tag 50740159966 và Release 50740160055 đều đạt.

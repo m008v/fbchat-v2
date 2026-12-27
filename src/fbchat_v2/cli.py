@@ -18,7 +18,7 @@ import httpx
 from ._core import __version__
 from ._core._console import configure_utf8_console
 from ._core._facebookLogin import loginFacebook
-from ._core._http import normalize_proxy
+from ._core._http import _socks_hooks, normalize_proxy
 from ._core._session import dataGetHome
 from ._core._session_config import open_session_storage
 from ._core._storage import SessionStorageError
@@ -98,8 +98,9 @@ def _check_bridge() -> bool:
 
 
 async def _probe_meta(proxy: str | None) -> None:
+    proxy = normalize_proxy(proxy)
     async with httpx.AsyncClient(
-        proxy=normalize_proxy(proxy), timeout=5, trust_env=False
+        proxy=proxy, event_hooks=_socks_hooks(proxy), timeout=5, trust_env=False
     ) as client:
         await client.head(_META_URL)
 

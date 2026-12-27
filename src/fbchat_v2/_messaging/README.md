@@ -60,6 +60,7 @@ src/fbchat_v2/_messaging/
 ├── _bridge_redaction.py      # Che log/secret và kiểm tra event shape
 ├── _bridge_errors.py         # Hằng số giao thức và phân loại lỗi bridge
 ├── _bridge_binary.py         # Tìm, kiểm tra SHA-256 và tải binary bridge
+├── _bridge_pipes.py          # Chờ luồng đọc, ghi và đóng pipe của từng tiến trình
 ├── _bridge_process.py        # Subprocess RPC và luồng pipe stdin/stdout
 ├── _bridge_watchdog.py       # Health probe và watchdog respawn generation
 ├── _reconnect.py             # Retry policy và trạng thái kết nối
@@ -244,7 +245,7 @@ await api().send(
 | `threadID` | ID người dùng, ID cuộc trò chuyện nhóm hoặc list ID người dùng |
 | `typeChat` | `"user"` cho người nhận trực tiếp, `None` cho cuộc trò chuyện nhóm |
 | `typeAttachment` | `gif`, `image`, `video`, `file`, `audio` |
-| `attachmentID` | Một ID hoặc list ID nhận được sau upload |
+| `attachmentID` | Một ID hoặc danh sách ID không rỗng sau upload. Mỗi ID là số nguyên dương hoặc chuỗi có ký tự khác khoảng trắng |
 | `replyMessage` | Thêm metadata trả lời tin nhắn |
 | `messageID` | ID tin nhắn gốc, bắt buộc khi trả lời |
 | `client` | `httpx.AsyncClient` dùng chung, không bắt buộc |
@@ -323,6 +324,10 @@ Khi parser hoặc server trả lỗi:
     },
 }
 ```
+
+`send()` và `send_blocking()` yêu cầu `payload.actions[0].message_id` hợp lệ.
+Nếu phản hồi báo lỗi ở cấp gốc hoặc trong `payload`, kể cả `success: false`,
+cả hai hàm trả `error: 1` dù đã có ID. JSON sai cấu trúc cũng trả `error: 1`.
 
 Đầu vào không hợp lệ gây `ValueError` trước khi gửi request. Mỗi lần gọi tạo form riêng nên nhiều coroutine có thể dùng chung một `SendAPI`. `sender.results` chỉ giữ kết quả của lần gọi hoàn tất gần nhất; hãy dùng dict được trả về để xử lý từng request.
 
@@ -455,6 +460,10 @@ Khi MQTT đang lấy sequence để tạo hàng đợi, các lệnh `get_last_se
 `get_last_seq_id_blocking()` từ luồng khác trả về giá trị gần nhất hoặc `None`
 nếu chưa có. Lượt HTTP cũ hoàn tất muộn không ghi đè kết quả mới.
 
+MQTT chỉ thay `syncToken` và đặt lại bộ đếm thử lại khi sequence đi kèm hợp lệ
+và không nhỏ hơn giá trị đang lưu. Listener vẫn chuyển các tin hợp lệ trong
+cùng gói khi bỏ qua một sequence cũ hoặc sai định dạng.
+
 Event sau khi chuẩn hóa:
 
 ```python
@@ -525,9 +534,7 @@ def enqueue(event: dict) -> None:
     events.put_nowait(event)
 
 
-listener.on_message(
-    lambda event: loop.call_soon_threadsafe(enqueue, event)
-)
+listener.on_message(lambda event: loop.call_soon_threadsafe(enqueue, event))
 task = asyncio.create_task(listener.connect_mqtt())
 ```
 
@@ -552,6 +559,9 @@ if not ready:
 ```
 
 `startup_timeout` là giới hạn tổng, lớn hơn tổng timeout của từng bước khởi động.
+Khi bật E2EE, `require_e2ee=True` yêu cầu hai kênh cùng sẵn sàng.
+`stop()` đánh thức mọi lệnh `wait_until_connected()` để trả `False`
+ngay cả khi đang khởi động hoặc kết nối lại.
 Khi lỗi xảy ra, wrapper giữ chuỗi exception gốc và cho biết bước thất bại,
 không để timeout bên ngoài che mất lỗi `contract`, `regular ready` hoặc `E2EE ready`.
 
@@ -938,9 +948,7 @@ async def run(data_fb: dict) -> None:
             queue.get_nowait()
         queue.put_nowait(event)
 
-    listener.on_message(
-        lambda event: loop.call_soon_threadsafe(enqueue, event)
-    )
+    listener.on_message(lambda event: loop.call_soon_threadsafe(enqueue, event))
     listener_task = asyncio.create_task(listener.connect_mqtt())
 
     try:

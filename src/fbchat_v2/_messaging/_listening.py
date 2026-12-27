@@ -45,6 +45,7 @@ from fbchat_v2._core._http import (
 )
 from fbchat_v2._core._utils import generate_client_id, generate_session_id, json_minimal
 from fbchat_v2._features._thread import _all_thread_data
+from fbchat_v2._messaging._mqtt_client import connack_rc, mqtt_client_options
 from fbchat_v2._messaging._mqtt_proxy import configure_mqtt_proxy, parse_mqtt_proxy
 from fbchat_v2._messaging._reconnect import (
     ConnectionCallback,
@@ -416,7 +417,9 @@ class listeningEvent:
             return None
         return seq_id
 
-    def _set_last_seq_id(self, value: Any, source: str = "seq_id") -> bool:
+    def _set_last_seq_id(
+        self, value: Any, source: str = "seq_id", *, sync_token: str | None = None
+    ) -> bool:
         seq_id = self._coerce_seq_id(value, source)
         if seq_id is None:
             return False
@@ -424,6 +427,9 @@ class listeningEvent:
             if self.lastSeqID is None or seq_id >= self.lastSeqID:
                 self._sequence_generation += 1
                 self.lastSeqID = seq_id
+                if sync_token is not None:
+                    self.syncToken = sync_token
+                    self.retry_count = 0
                 return True
         _safe_print(f"[{datetime.datetime.now()}] Bỏ qua {source} cũ.")
         return False
@@ -549,19 +555,26 @@ class listeningEvent:
         return True
 
     def _on_connect(
-        self, client: mqtt.Client, userdata: Any, flags: Any, rc: int
+        self,
+        client: mqtt.Client,
+        userdata: Any,
+        flags: Any,
+        reason_code: object,
+        properties: object | None = None,
     ) -> None:
         if not self._is_current_client(client):
             return
         if self._stop_event.is_set():
             client.disconnect()
             return
+        rc = connack_rc(reason_code)
         if rc != 0:
-            reason = (
-                "auth_required"
-                if rc in (4, 5)
-                else "network" if rc == 3 else "protocol"
-            )
+            if rc in (4, 5):
+                reason = "auth_required"
+            elif rc == 3:
+                reason = "network"
+            else:
+                reason = "protocol"
             if reason != "network":
                 self._mark_fatal(reason)
             else:
@@ -589,6 +602,7 @@ class listeningEvent:
         if deltas is not None and not isinstance(deltas, list):
             _safe_print("Bỏ qua dữ liệu MQTT vì trường deltas không phải danh sách.")
             return
+        sync_token: str | None = None
         if "syncToken" in payload and "firstDeltaSeqId" in payload:
             sync_token = payload.get("syncToken")
             if not isinstance(sync_token, str) or not sync_token:
@@ -600,13 +614,12 @@ class listeningEvent:
             if body is not None and self._remember_message(body):
                 self._publish_body_results(body)
 
-        if "syncToken" in payload and "firstDeltaSeqId" in payload:
-            self.syncToken = sync_token
+        if sync_token is not None:
             self._set_last_seq_id(
-                payload.get("lastIssuedSeqId") or payload.get("firstDeltaSeqId"),
+                payload.get("lastIssuedSeqId", payload["firstDeltaSeqId"]),
                 "MQTT first/last seq_id",
+                sync_token=sync_token,
             )
-            self.retry_count = 0
         elif "lastIssuedSeqId" in payload:
             self._set_last_seq_id(payload["lastIssuedSeqId"], "MQTT lastIssuedSeqId")
 
@@ -632,7 +645,14 @@ class listeningEvent:
         self._reconnect_requested.set()
         client.disconnect()
 
-    def _on_disconnect(self, client: mqtt.Client, userdata: Any, rc: int) -> None:
+    def _on_disconnect(
+        self,
+        client: mqtt.Client,
+        userdata: Any,
+        disconnect_flags: object,
+        reason_code: object | None = None,
+        properties: object | None = None,
+    ) -> None:
         if not self._is_current_client(client):
             return
         if not self._stop_event.is_set() and self._fatal_reason is None:
@@ -660,13 +680,8 @@ class listeningEvent:
         }
         host = f"wss://edge-chat.facebook.com/chat?region=eag&sid={session_id}"
         parsed_host = urlparse(host)
-        client_options: dict[str, Any] = dict(
-            client_id="mqttwsclient",
-            clean_session=True,
-            protocol=mqtt.MQTTv31,
-            transport="websockets",
-        )
-        # One supervisor owns retry timing. Paho 1.x has no constructor flag.
+        client_options = mqtt_client_options()
+        # One supervisor owns retry timing, even for legacy constructors.
         try:
             client = mqtt.Client(**client_options, reconnect_on_failure=False)
         except TypeError:

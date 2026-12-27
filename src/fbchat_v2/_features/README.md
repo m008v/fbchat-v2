@@ -125,8 +125,7 @@ async def func(
     feature_value: str,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
-    ...
+) -> dict[str, Any]: ...
 ```
 
 Quy tắc:

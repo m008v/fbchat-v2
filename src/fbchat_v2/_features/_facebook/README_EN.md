@@ -73,6 +73,7 @@ import asyncio
 from fbchat_v2._core._session import dataGetHome
 from fbchat_v2._features._facebook import _reactionPost
 
+
 async def main():
     cookies = "PASTE_YOUR_FACEBOOK_COOKIE_HERE"
     dataFB = await dataGetHome(cookies)
@@ -92,6 +93,7 @@ async def main():
     res_undo = await _reactionPost.func(dataFB, postID=post_id, typeReactions="UNREACT")
     print(res_undo)
     # {'success': 1, 'messages': 'Gỡ reaction thành công!'}
+
 
 if __name__ == "__main__":
     asyncio.run(main())
@@ -129,7 +131,9 @@ unfriended = await _unFriend.func(dataFB, friendID="100012345678")
 
 # Block / unblock
 blocked = await _blocking.func(dataFB, idUser="100012345678", choiceInteract="block")
-unblocked = await _blocking.func(dataFB, idUser="100012345678", choiceInteract="unblock")
+unblocked = await _blocking.func(
+    dataFB, idUser="100012345678", choiceInteract="unblock"
+)
 
 # Fetch profile info
 user_info = await _get_user_info.func(dataFB, userID="100012345678")

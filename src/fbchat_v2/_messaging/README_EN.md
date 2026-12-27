@@ -60,6 +60,7 @@ src/fbchat_v2/_messaging/
 ├── _bridge_redaction.py      # Log/secret redaction and event shape guard
 ├── _bridge_errors.py         # Protocol constants and bridge error classifier
 ├── _bridge_binary.py         # Binary discovery, SHA-256 check, and download
+├── _bridge_pipes.py          # Wait for I/O workers and close each child process's pipes
 ├── _bridge_process.py        # Subprocess RPC and stdin/stdout pipe loops
 ├── _bridge_watchdog.py       # Health probe and generation respawn watchdog
 ├── _reconnect.py             # Retry policy and connection status
@@ -243,7 +244,7 @@ await api().send(
 | `threadID` | User ID, group thread ID, or list of user IDs |
 | `typeChat` | `"user"` for direct recipients, `None` for a group thread |
 | `typeAttachment` | `gif`, `image`, `video`, `file`, or `audio` |
-| `attachmentID` | One ID or a list of uploaded IDs |
+| `attachmentID` | One uploaded ID or a nonempty list of IDs. Each ID must be a positive integer or a nonblank string |
 | `replyMessage` | Enable reply metadata |
 | `messageID` | Original message, required for a reply |
 | `client` | Optional reusable `httpx.AsyncClient` |
@@ -308,6 +309,11 @@ Server or parser error:
     },
 }
 ```
+
+`send()` and `send_blocking()` require a valid `payload.actions[0].message_id`.
+An explicit failure at the root or in `payload`, including `success: false`,
+returns `error: 1` even if an ID is present. Malformed JSON responses also
+return `error: 1`.
 
 Invalid input raises `ValueError` before a request. Each call builds its own form, so concurrent calls can share a sender. `sender.results` holds only the result of the most recently completed call; use the returned dictionary to handle each request.
 
@@ -414,6 +420,10 @@ While MQTT fetches a sequence to create the queue, calls to `get_last_seq_id()`
 and `get_last_seq_id_blocking()` from other threads return the last known value
 or `None` if unavailable. Late responses from older lookups cannot overwrite it.
 
+MQTT replaces `syncToken` and resets the retry count only when the accompanying
+sequence is valid and at least as recent as the stored value. The listener
+still delivers valid messages in a packet with a stale or malformed sequence.
+
 Normalized event:
 
 ```python
@@ -478,9 +488,7 @@ def enqueue(event: dict) -> None:
     events.put_nowait(event)
 
 
-listener.on_message(
-    lambda event: loop.call_soon_threadsafe(enqueue, event)
-)
+listener.on_message(lambda event: loop.call_soon_threadsafe(enqueue, event))
 task = asyncio.create_task(listener.connect_mqtt())
 ```
 
@@ -499,7 +507,10 @@ if not ready:
 ```
 
 `startup_timeout` is an overall limit longer than the combined timeouts of the
-individual startup steps. On failure, the wrapper keeps the original exception
+individual startup steps. With E2EE enabled, `require_e2ee=True` waits for
+both channels to be ready at the same time. Calling `stop()` wakes all pending
+`wait_until_connected()` calls so they can return `False` during startup or
+reconnection. On failure, the wrapper keeps the original exception
 chain and identifies the failed step, so the outer timeout does not hide the cause.
 
 ### Raw event
@@ -836,9 +847,7 @@ async def run(data_fb: dict) -> None:
             queue.get_nowait()
         queue.put_nowait(event)
 
-    listener.on_message(
-        lambda event: loop.call_soon_threadsafe(enqueue, event)
-    )
+    listener.on_message(lambda event: loop.call_soon_threadsafe(enqueue, event))
     listener_task = asyncio.create_task(listener.connect_mqtt())
 
     try:

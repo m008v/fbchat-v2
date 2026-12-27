@@ -286,6 +286,7 @@ class listeningE2EEEvent:
         self._on_message: Callable[[dict[str, Any]], None] | None = None
         self._bridge: Optional[_BridgeProcess] = None
         self._lifecycle_lock = threading.Lock()
+        self._readiness = threading.Condition(self._lifecycle_lock)
         self._run_started = False
         self._stop = threading.Event()
         self._startup_done = threading.Event()
@@ -396,28 +397,31 @@ class listeningE2EEEvent:
     ) -> bool:
         """Đợi listener handshake xong trước khi gửi/đọc event.
 
-        `connect_mqtt_blocking()` thường chạy trong daemon thread. Nếu caller
-        gửi message ngay sau `Thread.start()` thì rất dễ đụng race: bridge mới
-        spawn nhưng chưa `connect`/`connectE2EE`, poll loop cũng chưa chạy.
+        Trả False khi hết hạn hoặc listener dừng. Nếu bước khởi động đã
+        báo lỗi, giữ nguyên ngoại lệ để caller biết nguyên nhân.
         """
         if timeout < 0:
             raise ValueError("timeout must not be negative")
         deadline = time.monotonic() + timeout
-        if not self._startup_done.wait(timeout):
-            return False
-        if self._startup_error is not None:
-            raise self._startup_error
-        remaining = max(0.0, deadline - time.monotonic())
-        if not self._connected.wait(remaining):
-            return False
-        if not require_e2ee or not self.enable_e2ee:
-            return True
-        remaining = max(0.0, deadline - time.monotonic())
-        if not self._e2ee_connected.wait(remaining):
-            if self._startup_error is not None:
-                raise self._startup_error
-            return False
-        return True
+        need_e2ee = require_e2ee and self.enable_e2ee
+        with self._readiness:
+            while True:
+                if self._startup_error is not None:
+                    raise self._startup_error
+                if self._stop.is_set():
+                    return False
+                # Reader có thể báo mất kết nối trước khi RPC khởi động trả lỗi.
+                if self._startup_done.is_set():
+                    if self._terminal_reason is not None:
+                        return False
+                    if self._connected.is_set() and (
+                        not need_e2ee or self._e2ee_connected.is_set()
+                    ):
+                        return True
+                remaining = max(0.0, deadline - time.monotonic())
+                if not remaining:
+                    return False
+                self._readiness.wait(remaining)
 
     # ------------------------------------------------------------------
     def _build_cookie_dict(self) -> dict[str, str]:
@@ -445,10 +449,11 @@ class listeningE2EEEvent:
             self._e2ee_connected.clear()
         self._update_connection_state("starting")
         cancelled_during_claim = False
-        with self._lifecycle_lock:
+        with self._readiness:
             if cancelled is not None and cancelled.is_set():
                 self._stop.set()
                 self._startup_done.set()
+                self._readiness.notify_all()
                 cancelled_during_claim = True
             elif claimed is not None:
                 claimed.set()
@@ -457,8 +462,7 @@ class listeningE2EEEvent:
             raise BridgeError("listener start was cancelled")
 
     def _on_startup_retry(self, reason: str, attempt: int, delay: float) -> None:
-        self._connected.clear()
-        self._e2ee_connected.clear()
+        self._set_ready_flags(regular=False, e2ee=False)
         self._update_connection_state(
             "reconnecting",
             reason=reason,
@@ -469,19 +473,20 @@ class listeningE2EEEvent:
     def _latch_terminal(self, reason: str) -> None:
         # Reader hoặc watchdog chỉ xóa readiness và báo trạng thái ngay.
         # Callback của ứng dụng vẫn chạy trong poll loop.
-        with self._lifecycle_lock:
+        with self._readiness:
             if self._stop.is_set():
                 return
             self._terminal_reason = reason
             self._connected.clear()
             self._e2ee_connected.clear()
+            self._readiness.notify_all()
             if self._metrics is not None:
                 self._metrics._connection_changed(self.connection_state)
 
     def _set_ready_flags(
         self, *, regular: bool | None = None, e2ee: bool | None = None
     ) -> bool:
-        with self._lifecycle_lock:
+        with self._readiness:
             if self._stop.is_set() or self._terminal_reason is not None:
                 return False
             for flag, value in (
@@ -492,6 +497,7 @@ class listeningE2EEEvent:
                     flag.set()
                 elif value is False:
                     flag.clear()
+            self._readiness.notify_all()
             return True
 
     def connect_mqtt_blocking(
@@ -555,7 +561,7 @@ class listeningE2EEEvent:
             )
             # Khởi động watchdog — auto-respawn khi bridge crash
             bridge.start_watchdog(connect_cfg=cfg, enable_e2ee=self.enable_e2ee)
-            with self._lifecycle_lock:
+            with self._readiness:
                 if self._bridge is not bridge or self._stop.is_set():
                     raise BridgeError("listener stopped during bridge startup")
                 if self._terminal_reason is None:
@@ -563,6 +569,7 @@ class listeningE2EEEvent:
                     if self.enable_e2ee:
                         self._e2ee_connected.set()
                 self._startup_done.set()
+                self._readiness.notify_all()
             if self._terminal_reason is None:
                 self._update_connection_state("connected")
                 _safe_print(f"[{datetime.datetime.now()}] Bridge login succeeded")
@@ -571,10 +578,12 @@ class listeningE2EEEvent:
 
             self._poll_loop(bridge)
         except BaseException as exc:
-            self._startup_error = exc
-            self._connected.clear()
-            self._e2ee_connected.clear()
-            self._startup_done.set()
+            with self._readiness:
+                self._startup_error = exc
+                self._connected.clear()
+                self._e2ee_connected.clear()
+                self._startup_done.set()
+                self._readiness.notify_all()
             if not self._stop.is_set():
                 reason = self._terminal_reason or _classify_bridge_connection_error(exc)
                 self._update_connection_state(
@@ -610,13 +619,14 @@ class listeningE2EEEvent:
         self._stop_listener(preserve_state=False)
 
     def _stop_listener(self, *, preserve_state: bool) -> None:
-        with self._lifecycle_lock:
+        with self._readiness:
             self._stop.set()
             self._startup_done.set()
             self._connected.clear()
             self._e2ee_connected.clear()
             bridge = self._bridge
             self._bridge = None
+            self._readiness.notify_all()
         if not preserve_state:
             self._update_connection_state("stopped", reason="stopped")
         if bridge is not None:
@@ -714,8 +724,7 @@ class listeningE2EEEvent:
                     continue
 
                 if event_type == "bridge_fatal":
-                    self._connected.clear()
-                    self._e2ee_connected.clear()
+                    self._set_ready_flags(regular=False, e2ee=False)
                     reason = _safe_fatal_reason(evt.get("reason"))
                     self._update_connection_state(
                         "auth_required" if reason == "auth_required" else "fatal",
@@ -739,8 +748,7 @@ class listeningE2EEEvent:
 
                 terminal_error: BridgeError | None = None
                 if event_type == "closed":
-                    self._connected.clear()
-                    self._e2ee_connected.clear()
+                    self._set_ready_flags(regular=False, e2ee=False)
                     generation_recovering = True
                     self._update_connection_state("reconnecting", reason="network")
                 elif event_type in {"ready", "reconnected"}:
@@ -756,9 +764,9 @@ class listeningE2EEEvent:
                 elif event_type == "disconnected":
                     data = evt.get("data") or {}
                     if data.get("isE2EE") is True:
-                        self._e2ee_connected.clear()
+                        self._set_ready_flags(e2ee=False)
                     else:
-                        self._connected.clear()
+                        self._set_ready_flags(regular=False)
                     reason = _terminal_event_reason(evt, self.reconnect_policy)
                     if reason is not None:
                         self._update_connection_state(
