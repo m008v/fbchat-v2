@@ -10,12 +10,12 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError, WatchError
 
+from _webhook_redis import webhook_redis_clients
 from fbchat_v2 import BotMessage
 from fbchat_v2._messaging._webhook_store import WebhookStoreUnavailableError
 from fbchat_v2.webhook import WebhookAdapter, WebhookRetryPolicy
@@ -79,17 +79,13 @@ class _Relay:
 
 @asynccontextmanager
 async def _cluster(*bots, timeout=3, concurrency=32, max_pending=1024):
-    server = FakeServer()
     tokens = []
 
     async def collect(request):
         tokens.append((await request.json())["reply_token"])
         return web.Response(status=204)
 
-    async with (
-        FakeRedis(server=server) as worker_db,
-        FakeRedis(server=server) as ingress_db,
-    ):
+    async with webhook_redis_clients(2) as (worker_db, ingress_db):
         app = web.Application()
         app.router.add_post("/event", collect)
         ingress = WebhookAdapter(
@@ -605,6 +601,7 @@ async def test_old_claim_cannot_commit_or_release_a_replacement():
 
 async def test_ingress_cleanup_invalidates_a_popped_request_even_before_deadline():
     bot, _ = _make_ready_bot("alpha", "UNUSED_ALPHA")
+    original_tasks = asyncio.all_tasks()
     async with _cluster(bot) as relay:
         store = relay.ingress._redis_store
         token = await relay.store.issue_token(
@@ -622,6 +619,16 @@ async def test_ingress_cleanup_invalidates_a_popped_request_even_before_deadline
         assert not await relay.store.begin_send(token, claim)
         assert await store.peek_token(token) is not None
         assert not await relay.worker_db.exists(store._reservation_key(token))
+    assert not (asyncio.all_tasks() - original_tasks)
+
+
+async def test_redis_teardown_preserves_blocked_reads_on_another_server():
+    async with webhook_redis_clients(1) as (other,):
+        async with webhook_redis_clients(1) as (local,):
+            waiting = asyncio.create_task(other.blpop("queue", timeout=2))
+            assert await local.blpop("queue", timeout=0.05) is None
+        await other.rpush("queue", "other-server")
+        assert await asyncio.wait_for(waiting, 2) == (b"queue", b"other-server")
 
 
 async def test_outbox_cap_refuses_overload_and_preserves_live_fifo():

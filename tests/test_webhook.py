@@ -9,12 +9,11 @@ from unittest.mock import AsyncMock
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from fakeredis import FakeServer
-from fakeredis.aioredis import FakeRedis
 import httpx
 import pytest
 from redis.exceptions import RedisError
 
+from _webhook_redis import webhook_redis_clients
 from fbchat_v2 import BotManager, BotMessage, EnvSessionStorage, MessengerBot
 from fbchat_v2.webhook import (
     DELIVERY_HEADER,
@@ -354,7 +353,7 @@ async def test_webhook_mixed_retries_preserve_uncertain_delivery(
             raise last_result("retry", request=request)
         return httpx.Response(204)
 
-    async with FakeRedis(server=FakeServer()) as redis:
+    async with webhook_redis_clients(1) as (redis,):
         adapter = WebhookAdapter(
             bot,
             endpoint="https://webhook.example.invalid/receive",
@@ -389,7 +388,7 @@ async def test_late_failure_cannot_release_a_newer_delivery(monkeypatch):
     bot, _ = _make_ready_bot("support", "UNUSED_CLAIM")
     event = BotMessage("support", 42, "same-id", "hello")
     delivered = []
-    async with FakeRedis(server=FakeServer()) as db:
+    async with webhook_redis_clients(1) as (db,):
         adapter = WebhookAdapter(
             bot,
             endpoint="https://webhook.example.invalid/hook",
@@ -423,11 +422,7 @@ async def test_redis_cross_worker_reply_relay_and_atomic_single_use(monkeypatch)
     alpha, sent_alpha = _make_ready_bot("alpha", "DEMO_ALPHA", reply_id="alpha-mid")
     beta, sent_beta = _make_ready_bot("beta", "DEMO_BETA", reply_id="beta-mid")
 
-    fake_server = FakeServer()
-    async with (
-        FakeRedis(server=fake_server) as redis_a,
-        FakeRedis(server=fake_server) as redis_b,
-    ):
+    async with webhook_redis_clients(2) as (redis_a, redis_b):
         manager_a = BotManager([alpha], redis=redis_a, namespace="prod")
         manager_b = BotManager([beta], redis=redis_b, namespace="prod")
         adapter_a = WebhookAdapter(
@@ -521,11 +516,7 @@ async def test_redis_failover_and_not_ready_preserves_token(monkeypatch):
     standby._listener = None
     standby.metrics._connection_changed("standby")
 
-    fake_server = FakeServer()
-    async with (
-        FakeRedis(server=fake_server) as redis_a,
-        FakeRedis(server=fake_server) as redis_b,
-    ):
+    async with webhook_redis_clients(2) as (redis_a, redis_b):
         adapter_a = WebhookAdapter(
             active,
             endpoint="https://webhook.example.invalid/hook",
@@ -594,11 +585,7 @@ async def test_redis_failover_and_not_ready_preserves_token(monkeypatch):
 async def test_stateless_http_ingress_relays_to_headless_worker(monkeypatch):
     key = b"i" * 32
     bot, sent = _make_ready_bot("support", "DEMO_INGRESS", reply_id="headless-mid")
-    fake_server = FakeServer()
-    async with (
-        FakeRedis(server=fake_server) as redis_worker,
-        FakeRedis(server=fake_server) as redis_ingress,
-    ):
+    async with webhook_redis_clients(2) as (redis_worker, redis_ingress):
         manager = BotManager([bot], redis=redis_worker, namespace="cluster")
         worker_adapter = WebhookAdapter(
             manager, endpoint="https://webhook.example.invalid/hook", secret=key
@@ -640,12 +627,7 @@ async def test_redis_failover_deduplication_and_expired_lease_guard(monkeypatch)
     key = b"m" * 32
     bot_a, _ = _make_ready_bot("alpha", "DEMO_DUP_A")
     bot_b, _ = _make_ready_bot("alpha", "DEMO_DUP_B")
-    fake_server = FakeServer()
-
-    async with (
-        FakeRedis(server=fake_server) as redis_a,
-        FakeRedis(server=fake_server) as redis_b,
-    ):
+    async with webhook_redis_clients(2) as (redis_a, redis_b):
         adapter_a = WebhookAdapter(
             bot_a,
             endpoint="https://webhook.example.invalid/hook",
@@ -770,7 +752,7 @@ async def test_multi_account_guards_livez_tampered_redis_and_storage_errors(
         assert (await client.get("/livez")).status == 200
 
     # Tampered ciphertext & Redis outage sanitization
-    async with FakeRedis(server=FakeServer()) as redis_client:
+    async with webhook_redis_clients(1) as (redis_client,):
         redis_adapter = WebhookAdapter(
             bot_a,
             endpoint="https://webhook.example.invalid/hook",

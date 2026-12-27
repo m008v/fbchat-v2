@@ -9,12 +9,11 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fakeredis import FakeServer
-from fakeredis.aioredis import FakeRedis
 import httpx
 import pytest
 from redis.exceptions import RedisError
 
+from _webhook_redis import webhook_redis_clients
 from fbchat_v2 import BotMessage, webhook
 from fbchat_v2._messaging import _webhook_store
 from fbchat_v2.webhook import DELIVERY_HEADER, WebhookAdapter, WebhookRetryPolicy
@@ -60,7 +59,7 @@ async def test_waiting_for_a_slot_does_not_claim_or_issue_a_token(cancel):
         return httpx.Response(204)
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender([alpha, beta], receiver, db) as active,
         _sender(standby, receiver, db) as replacement,
     ):
@@ -115,7 +114,7 @@ async def test_interrupted_redis_write_before_post_allows_redelivery(
         return httpx.Response(204)
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, receiver, db) as adapter,
     ):
         key = adapter._redis_store._dedup_key("beta", "mid")
@@ -171,7 +170,7 @@ async def test_repeated_cancellation_cannot_delete_a_newer_redis_claim():
         await asyncio.Event().wait()
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, lambda _: pytest.fail("unexpected POST"), db) as adapter,
     ):
         store = adapter._redis_store
@@ -216,7 +215,7 @@ async def test_cancellation_queued_after_issuance_prevents_the_first_post(redis)
         return httpx.Response(204)
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, receiver, db if redis else None) as adapter,
     ):
         store = adapter._redis_store if redis else adapter._memory_store
@@ -265,7 +264,7 @@ async def test_cancelling_a_post_in_progress_preserves_claim_and_reply_token(sta
         return httpx.Response(204)
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, receiver, db) as adapter,
     ):
         task = asyncio.create_task(adapter._forward(_EVENT))
@@ -288,7 +287,7 @@ async def test_unexpected_error_after_post_cannot_release_delivery():
         raise httpx.DecodingError("bad response", request=request)
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, receiver, db) as adapter,
     ):
         with pytest.raises(httpx.DecodingError):
@@ -313,7 +312,7 @@ async def test_cancel_at_http_completion_cannot_start_another_post(outcome):
         return httpx.Response(204)
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, receiver, db) as adapter,
     ):
         task = asyncio.create_task(adapter._forward(_EVENT))
@@ -384,7 +383,7 @@ async def test_ram_token_must_still_be_available_when_post_starts(clock, reason)
 async def test_invalid_token_before_the_first_post_releases_the_claim(clock, reason):
     bot, _ = _make_ready_bot("beta", "UNUSED_BETA")
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, lambda _: pytest.fail("expired POST"), db) as adapter,
     ):
         store = adapter._redis_store
@@ -415,7 +414,7 @@ async def test_no_time_to_retry_preserves_an_ambiguous_post(clock):
         raise httpx.ReadTimeout("no response", request=request)
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, receiver, db) as adapter,
     ):
         await adapter._forward(_EVENT)
@@ -458,7 +457,7 @@ async def test_webhook_retry_must_start_before_original_deadline(
         return httpx.Response(429, headers={"Retry-After": str(delay)})
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, receiver, db if redis else None) as adapter,
     ):
         with patch.object(webhook, "_wait_io", wait_by_clock):
@@ -486,7 +485,7 @@ async def test_retry_rechecks_original_token_after_sleep(redis, reason, clock):
         return httpx.Response(204)
 
     async with (
-        FakeRedis(server=FakeServer()) as db,
+        webhook_redis_clients(1) as (db,),
         _sender(bot, receiver, db if redis else None) as adapter,
     ):
         store = adapter._redis_store
