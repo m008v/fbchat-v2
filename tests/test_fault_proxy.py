@@ -246,6 +246,23 @@ def test_incomplete_header_has_total_deadline() -> None:
             assert header.startswith(b"HTTP/1.1 408")
 
 
+def test_partial_header_survives_a_shutdown_check(
+    echo_target: tuple[str, int],
+) -> None:
+    with LoopbackConnectProxy(local_targets={echo_target}) as proxy:
+        with connect_socket(proxy) as client:
+            client.sendall(b"CONNECT ")
+            client.settimeout(0.3)
+            with pytest.raises(socket.timeout):
+                client.recv(1)
+            client.settimeout(1)
+            client.sendall(
+                f"{echo_target[0]}:{echo_target[1]} HTTP/1.1\r\n\r\n".encode()
+            )
+            header, _ = response(client)
+            assert header == b"HTTP/1.1 200 Connection Established"
+
+
 def test_outage_cuts_only_owned_tunnels_and_expires_without_restore_call(
     echo_target: tuple[str, int],
 ) -> None:
@@ -286,6 +303,38 @@ def test_close_cancels_partial_headers_and_joins_workers() -> None:
     assert proxy.close() is True
     with pytest.raises(RuntimeError, match="closed"):
         proxy.begin_outage(1)
+
+
+def test_close_joins_header_reader_even_when_socket_close_does_not_wake_recv(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reading = threading.Event()
+    release = threading.Event()
+    recv = socket.socket.recv
+    partial = False
+
+    def stalled_recv(connection: socket.socket, size: int) -> bytes:
+        nonlocal partial
+        if not partial:
+            partial = True
+            return recv(connection, size)
+        # A cross-thread close need not wake a read until its socket timeout.
+        timeout = connection.gettimeout()
+        reading.set()
+        if release.wait(timeout):
+            return b""
+        raise socket.timeout
+
+    monkeypatch.setattr(socket.socket, "recv", stalled_recv)
+    with LoopbackConnectProxy(header_timeout=60, cleanup_timeout=1) as proxy:
+        with connect_socket(proxy) as client:
+            client.sendall(b"CONNECT ")
+            try:
+                assert reading.wait(1)
+                assert proxy.close() is True
+                assert proxy.snapshot()["rejected_connects"] == 0
+            finally:
+                release.set()
 
 
 @pytest.mark.parametrize("seconds", [0, -1, float("nan"), float("inf"), 301])

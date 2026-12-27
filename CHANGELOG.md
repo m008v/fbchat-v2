@@ -19,6 +19,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
   đã lưu cùng số lần thử lại. Các tin hợp lệ trong cùng gói vẫn được chuyển.
 - Dừng listener E2EE đánh thức các lệnh chờ kết nối. Bot mẫu dừng được
   ngay cả khi tất cả worker mặc định đang chờ bridge khởi động.
+- Proxy kiểm thử phục hồi mạng trên macOS dừng được khi đang đọc dở
+  header CONNECT và vẫn giữ hạn chờ chung cho toàn bộ header.
 
 ## [2.4.2] - 2026-12-21
 

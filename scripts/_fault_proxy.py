@@ -261,6 +261,9 @@ class LoopbackConnectProxy:
         data = bytearray()
         deadline = time.monotonic() + self._header_timeout
         while True:
+            with self._lock:
+                if self._closed:
+                    return None
             boundary = data.find(b"\r\n\r\n")
             if boundary >= 0:
                 header, remaining = bytes(data[:boundary]), bytes(data[boundary + 4 :])
@@ -285,12 +288,13 @@ class LoopbackConnectProxy:
             if remaining_seconds <= 0:
                 self._reject(client, "408 Request Timeout")
                 return None
-            client.settimeout(remaining_seconds)
+            # Closing a socket from another thread may not wake recv on macOS.
+            # Check for shutdown periodically without extending the header deadline.
+            client.settimeout(min(remaining_seconds, 0.2))
             try:
                 chunk = client.recv(min(4096, MAX_HEADER_BYTES - len(data)))
             except socket.timeout:
-                self._reject(client, "408 Request Timeout")
-                return None
+                continue
             if not chunk:
                 return None
             data.extend(chunk)
