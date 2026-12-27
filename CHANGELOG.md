@@ -9,6 +9,15 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [2.4.3] - 2026-12-28
+
+### Changed
+
+- Nhóm `dev` yêu cầu `pytest>=8.4.0`, `pytest-asyncio>=1.4.0` và
+  `fakeredis>=2.41.0`. Các phụ thuộc khi chạy bot giữ nguyên.
+- CI trên Linux và Windows chạy pytest với `-W error`. Các bài kiểm thử
+  webhook giải phóng lệnh `BLPOP` còn chờ trước khi đóng event loop.
+
 ### Fixed
 
 - `send()` và `send_blocking()` trả lỗi nếu phản hồi sai cấu trúc hoặc
@@ -17,8 +26,16 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
   trước khi gửi yêu cầu HTTP.
 - Khi nhận sequence cũ hoặc sai định dạng, MQTT giữ cặp token và sequence
   đã lưu cùng số lần thử lại. Các tin hợp lệ trong cùng gói vẫn được chuyển.
+- Listener MQTT, lệnh sửa tin và đổi chủ đề dùng callback v2 trên Paho 2.x.
+  Thư viện vẫn hỗ trợ Paho 1.6.1 và giữ mã `CONNACK` của MQTT 3.
 - Dừng listener E2EE đánh thức các lệnh chờ kết nối. Bot mẫu dừng được
   ngay cả khi tất cả worker mặc định đang chờ bridge khởi động.
+- Python đóng các pipe của từng tiến trình bridge khi dừng, kể cả khi
+  khởi động thất bại hoặc watchdog thay tiến trình đã thoát.
+- Yêu cầu có cookie dùng `build_request()` và `send()` để tránh cảnh báo
+  của HTTPX. Khi chuyển hướng, HTTPX vẫn dùng kho cookie của client.
+- Các HTTP client do thư viện tạo đóng socket nếu quá trình bắt tay SOCKS5
+  hoặc thiết lập TLS qua SOCKS5 thất bại hay bị hủy.
 - Proxy kiểm thử phục hồi mạng trên macOS dừng được khi đang đọc dở
   header CONNECT và vẫn giữ hạn chờ chung cho toàn bộ header.
 
@@ -981,7 +998,8 @@ và phát hành các file tĩnh từ nhánh `main`.
 
 ---
 
-[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.2...HEAD
+[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.3...HEAD
+[2.4.3]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.3
 [2.4.2]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.2
 [2.4.1]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.1
 [2.4.0]: https://github.com/m008v/fbchat-v2/compare/v2.3.6...v2.4.0

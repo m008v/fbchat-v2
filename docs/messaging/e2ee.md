@@ -255,7 +255,7 @@ Bytes được chuyển sang base64 khi gửi qua JSON-RPC. Không đọc file l
 ### `_send_e2ee.api`
 
 Dùng `E2EESendAPI` với bridge của listener hoặc kết nối riêng. Khi nhiều lệnh
-`asend()`, `asend_to_user()` hay `areply()` chạy cùng lúc trên bản nguồn `2.4.2`,
+`asend()`, `asend_to_user()` hay `areply()` chạy cùng lúc trên bản nguồn `2.4.3`,
 mỗi lệnh giữ riêng đích gửi, nội dung và thông tin trả lời. Đọc kết quả trả về
 của từng lệnh vì `sender.results` là trường dùng chung để gỡ lỗi.
 
