@@ -415,7 +415,9 @@ class listeningEvent:
             return None
         return seq_id
 
-    def _set_last_seq_id(self, value: Any, source: str = "seq_id") -> bool:
+    def _set_last_seq_id(
+        self, value: Any, source: str = "seq_id", *, sync_token: str | None = None
+    ) -> bool:
         seq_id = self._coerce_seq_id(value, source)
         if seq_id is None:
             return False
@@ -423,6 +425,9 @@ class listeningEvent:
             if self.lastSeqID is None or seq_id >= self.lastSeqID:
                 self._sequence_generation += 1
                 self.lastSeqID = seq_id
+                if sync_token is not None:
+                    self.syncToken = sync_token
+                    self.retry_count = 0
                 return True
         _safe_print(f"[{datetime.datetime.now()}] Bỏ qua {source} cũ.")
         return False
@@ -588,6 +593,7 @@ class listeningEvent:
         if deltas is not None and not isinstance(deltas, list):
             _safe_print("Bỏ qua dữ liệu MQTT vì trường deltas không phải danh sách.")
             return
+        sync_token: str | None = None
         if "syncToken" in payload and "firstDeltaSeqId" in payload:
             sync_token = payload.get("syncToken")
             if not isinstance(sync_token, str) or not sync_token:
@@ -599,13 +605,12 @@ class listeningEvent:
             if body is not None and self._remember_message(body):
                 self._publish_body_results(body)
 
-        if "syncToken" in payload and "firstDeltaSeqId" in payload:
-            self.syncToken = sync_token
+        if sync_token is not None:
             self._set_last_seq_id(
-                payload.get("lastIssuedSeqId") or payload.get("firstDeltaSeqId"),
+                payload.get("lastIssuedSeqId", payload["firstDeltaSeqId"]),
                 "MQTT first/last seq_id",
+                sync_token=sync_token,
             )
-            self.retry_count = 0
         elif "lastIssuedSeqId" in payload:
             self._set_last_seq_id(payload["lastIssuedSeqId"], "MQTT lastIssuedSeqId")
 

@@ -15,6 +15,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
   báo gửi thất bại, kể cả khi có `message_id`.
 - Hai hàm gửi từ chối danh sách tệp đính kèm rỗng và ID không hợp lệ
   trước khi gửi yêu cầu HTTP.
+- Khi nhận sequence cũ hoặc sai định dạng, MQTT giữ cặp token và sequence
+  đã lưu cùng số lần thử lại. Các tin hợp lệ trong cùng gói vẫn được chuyển.
 
 ## [2.4.2] - 2026-12-21
 

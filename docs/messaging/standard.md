@@ -190,6 +190,10 @@ Khi hủy `get_message()`, tin kế tiếp vẫn dành cho người đọc khác
 đánh thức các lệnh đang chờ khi dừng hẳn. Sau khi đọc hết tin tồn, kiểm tra
 `connection_state` để phân biệt dừng với hết thời gian chờ.
 
+Listener chỉ đổi `syncToken` và đặt lại bộ đếm thử lại khi sequence đi kèm
+hợp lệ và không nhỏ hơn giá trị đang lưu. Nếu sequence bị từ chối, lần kết nối
+tiếp theo vẫn dùng cặp token và sequence hợp lệ trước đó.
+
 Nếu MQTT báo tràn hàng đợi đồng bộ (`errorCode=100`), listener lấy lại
 sequence một lần. Khi xác thực thất bại, nó dừng trước khi gửi yêu cầu
 đồng bộ. Với `editMessage` và `changeTheme`, CONNACK 4 hoặc 5 cũng đặt

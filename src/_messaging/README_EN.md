@@ -418,6 +418,10 @@ While MQTT fetches a sequence to create the queue, calls to `get_last_seq_id()`
 and `get_last_seq_id_blocking()` from other threads return the last known value
 or `None` if unavailable. Late responses from older lookups cannot overwrite it.
 
+MQTT replaces `syncToken` and resets the retry count only when the accompanying
+sequence is valid and at least as recent as the stored value. The listener
+still delivers valid messages in a packet with a stale or malformed sequence.
+
 Normalized event:
 
 ```python

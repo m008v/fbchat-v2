@@ -193,6 +193,64 @@ def test_mqtt_running_transport_failure_uses_the_same_retry_owner(
     assert resume_payload["last_seq_id"] == 42
 
 
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        {"firstDeltaSeqId": 41},
+        {"firstDeltaSeqId": "invalid"},
+        {"firstDeltaSeqId": 43, "lastIssuedSeqId": 0},
+        {"firstDeltaSeqId": 43, "lastIssuedSeqId": None},
+        {"firstDeltaSeqId": 43, "lastIssuedSeqId": "invalid"},
+    ],
+)
+def test_mqtt_rejected_sequence_preserves_resume_state_and_delivers_delta(
+    listener: listeningEvent, sequence: dict[str, object]
+) -> None:
+    listener.retry_count = 2
+    message = _mqtt_message(
+        {
+            **sequence,
+            "syncToken": "replacement-token",
+            "deltas": [_message_delta("mid-1")],
+        }
+    )
+    client = Mock()
+
+    listener._on_message(client, None, message)
+    listener._on_connect(client, None, {}, 0)
+
+    topic, payload = client.publish.call_args.args
+    assert topic == "/messenger_sync_get_diffs"
+    resume = json.loads(payload)
+    assert (resume["sync_token"], resume["last_seq_id"]) == ("synthetic-sync-token", 42)
+    assert listener.retry_count == 2
+    assert listener.get_message_blocking()["messageID"] == "mid-1"
+
+
+@pytest.mark.parametrize(
+    ("previous", "sequence", "expected"),
+    [
+        (42, {"firstDeltaSeqId": 42}, 42),
+        (42, {"firstDeltaSeqId": 43, "lastIssuedSeqId": "45"}, 45),
+        (None, {"firstDeltaSeqId": 1, "lastIssuedSeqId": 0}, 0),
+    ],
+)
+def test_mqtt_accepted_sequence_rotates_token_and_resets_retries(
+    listener: listeningEvent,
+    previous: int | None,
+    sequence: dict[str, object],
+    expected: int,
+) -> None:
+    listener.lastSeqID = previous
+    listener.retry_count = 2
+    message = _mqtt_message({**sequence, "syncToken": "replacement-token"})
+
+    listener._on_message(Mock(), None, message)
+
+    assert (listener.syncToken, listener.lastSeqID) == ("replacement-token", expected)
+    assert listener.retry_count == 0
+
+
 @pytest.mark.parametrize("connection_code", [4, 5])
 def test_mqtt_auth_rejection_does_not_retry(
     monkeypatch: pytest.MonkeyPatch,

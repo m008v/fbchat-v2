@@ -458,6 +458,10 @@ Khi MQTT đang lấy sequence để tạo hàng đợi, các lệnh `get_last_se
 `get_last_seq_id_blocking()` từ luồng khác trả về giá trị gần nhất hoặc `None`
 nếu chưa có. Lượt HTTP cũ hoàn tất muộn không ghi đè kết quả mới.
 
+MQTT chỉ thay `syncToken` và đặt lại bộ đếm thử lại khi sequence đi kèm hợp lệ
+và không nhỏ hơn giá trị đang lưu. Listener vẫn chuyển các tin hợp lệ trong
+cùng gói khi bỏ qua một sequence cũ hoặc sai định dạng.
+
 Event sau khi chuẩn hóa:
 
 ```python
