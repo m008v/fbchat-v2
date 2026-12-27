@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fakeredis.aioredis import FakeRedis
 
+import main as sample_main
 from _core._http import current_account_transport
 from _core._metrics import BotMetrics
 from _core._storage import EnvSessionStorage
@@ -155,6 +156,77 @@ async def test_cancel_during_startup_with_saturated_default_pool(
         release_close.set()
         worker.cancel()
         await asyncio.gather(worker, occupied, return_exceptions=True)
+
+
+@pytest.fixture
+def starting_bridge(monkeypatch):
+    closed = threading.Event()
+    bridge = Mock(spec=e2ee._BridgeProcess)
+    bridge.close.side_effect = closed.set
+    factory = Mock(return_value=bridge)
+    factory.startup_timeout.return_value = 4.0
+    monkeypatch.setattr(e2ee, "_BridgeProcess", factory)
+    monkeypatch.setattr(e2ee, "_resolve_binary", lambda: Path("offline-bridge"))
+    return bridge, closed
+
+
+@pytest.mark.asyncio
+async def test_sample_bot_cancel_releases_the_only_worker_waiting_for_startup(
+    monkeypatch, mock_dataFB, starting_bridge
+):
+    bridge, closed = starting_bridge
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    connecting = asyncio.Event()
+    waiting = asyncio.Event()
+
+    def connect(*args, **kwargs):
+        loop.call_soon_threadsafe(connecting.set)
+        assert closed.wait(5)
+        raise e2ee.BridgeError("bridge stopped during startup")
+
+    bridge.connect_client.side_effect = connect
+    bot = sample_main.SimpleBot(mock_dataFB)
+    wait = bot.listener.wait_until_connected
+
+    def wait_for_ready(*args, **kwargs):
+        loop.call_soon_threadsafe(waiting.set)
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(bot.listener, "wait_until_connected", wait_for_ready)
+    runner = asyncio.create_task(bot.run())
+    try:
+        await asyncio.wait_for(asyncio.gather(connecting.wait(), waiting.wait()), 2)
+        runner.cancel()
+        done, _ = await asyncio.wait({runner}, timeout=1)
+        assert runner in done and runner.cancelled()
+        assert closed.is_set()
+        # Cancelling to_thread() alone leaves its worker blocked until timeout.
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 1)
+    finally:
+        bot.listener.stop()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_terminal_signal_during_handshake_keeps_the_original_startup_error(
+    mock_dataFB, starting_bridge
+):
+    bridge, closed = starting_bridge
+    failure = e2ee.BridgeError("authentication failed")
+
+    def reject(*args, **kwargs):
+        # The reader can report a disconnect before the connect RPC fails.
+        bridge._on_terminal("auth_required")
+        closed.wait(0.1)
+        raise failure
+
+    bridge.connect_client.side_effect = reject
+    with pytest.raises(e2ee.BridgeError) as caught:
+        await sample_main.SimpleBot(mock_dataFB).run()
+    assert caught.value is failure
+    assert closed.is_set()
 
 
 @pytest.fixture

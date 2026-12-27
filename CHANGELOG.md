@@ -17,6 +17,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
   trước khi gửi yêu cầu HTTP.
 - Khi nhận sequence cũ hoặc sai định dạng, MQTT giữ cặp token và sequence
   đã lưu cùng số lần thử lại. Các tin hợp lệ trong cùng gói vẫn được chuyển.
+- Dừng listener E2EE đánh thức các lệnh chờ kết nối. Bot mẫu dừng được
+  ngay cả khi tất cả worker mặc định đang chờ bridge khởi động.
 
 ## [2.4.2] - 2026-12-21
 

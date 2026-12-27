@@ -92,7 +92,7 @@ task = asyncio.create_task(listener.connect_mqtt())
 
 ### Đợi bridge sẵn sàng
 
-`wait_until_connected()` dùng `threading.Event`. Gọi qua worker thread để không chặn event loop:
+`wait_until_connected()` chờ đồng bộ. Dùng `asyncio.to_thread()` để event loop vẫn xử lý được các tác vụ khác.
 
 ```python
 ready = await asyncio.to_thread(
@@ -104,7 +104,14 @@ if not ready:
     raise TimeoutError("E2EE listener chưa sẵn sàng.")
 ```
 
-Đừng gửi tin ngay sau `create_task(connect_mqtt())`; tiến trình bridge có thể đã chạy nhưng chưa xong `newClient`, `connect` và `connectE2EE`. Wrapper đặt timeout riêng cho các bước `contract`, `new client`, `regular connect`, `regular ready`, `E2EE connect` và `E2EE ready`. `startup_timeout` là ngân sách cho một lượt khởi động, không phải deadline cho toàn bộ thời gian retry. `wait_until_connected()` trả `False` khi hết thời gian chờ của caller; nếu listener còn `reconnecting`, ứng dụng có thể tiếp tục chờ. Lỗi terminal vẫn được trả về, không bị đổi thành timeout chung.
+Sau `create_task(connect_mqtt())`, hãy đợi kết nối trước khi gửi. Mỗi bước
+khởi động bridge có timeout riêng. `startup_timeout` giới hạn một lượt khởi động.
+Nếu hết thời gian chờ mà listener vẫn đang `reconnecting`, ứng dụng có thể chờ tiếp.
+
+Khi bật E2EE và truyền `require_e2ee=True`, cả hai kênh phải cùng sẵn sàng.
+`stop()` đánh thức tất cả lệnh đang chờ để trả `False` ngay. Nếu bước khởi
+động đã báo lỗi, `wait_until_connected()` ném lại ngoại lệ gốc.
+Luôn chờ task `connect_mqtt()` kết thúc để nhận lỗi từ bridge và thu dọn xong.
 
 ### Schema event
 
@@ -139,7 +146,8 @@ finally:
     await task
 ```
 
-`stop()` là hàm đồng bộ: nó báo dừng và đóng tiến trình con. Bạn vẫn cần `await` task để chờ listener kết thúc. Trong ứng dụng async, có thể gọi `stop()` qua `asyncio.to_thread()` như bot mẫu để tránh chặn event loop trong lúc thu dọn.
+`stop()` báo dừng và đóng tiến trình con. Bot mẫu chạy `stop()` trên luồng
+riêng để lệnh dừng vẫn chạy được khi tất cả worker mặc định đang chờ kết nối.
 
 
 ## Gửi và thao tác qua bridge

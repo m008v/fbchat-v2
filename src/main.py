@@ -34,6 +34,7 @@ from _messaging._listening_e2ee import (
     _redact_bridge_text,
     listeningE2EEEvent,
 )
+from _messaging._reconnect import run_listener_worker
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
@@ -274,7 +275,8 @@ class SimpleBot:
     async def _shutdown_listener(self, listener_task: asyncio.Task[None]) -> None:
         """Dừng bridge E2EE và chờ task listener thoát gọn."""
         try:
-            await asyncio.to_thread(self.listener.stop)
+            # Luồng mặc định có thể đang chờ chính tín hiệu dừng này.
+            await run_listener_worker(self.listener.stop)
         except Exception:
             log("bot", "Listener stop thất bại; tiếp tục thu dọn task.")
         try:

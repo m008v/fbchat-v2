@@ -507,7 +507,10 @@ if not ready:
 ```
 
 `startup_timeout` is an overall limit longer than the combined timeouts of the
-individual startup steps. On failure, the wrapper keeps the original exception
+individual startup steps. With E2EE enabled, `require_e2ee=True` waits for
+both channels to be ready at the same time. Calling `stop()` wakes all pending
+`wait_until_connected()` calls so they can return `False` during startup or
+reconnection. On failure, the wrapper keeps the original exception
 chain and identifies the failed step, so the outer timeout does not hide the cause.
 
 ### Raw event

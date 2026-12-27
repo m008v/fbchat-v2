@@ -559,6 +559,9 @@ if not ready:
 ```
 
 `startup_timeout` là giới hạn tổng, lớn hơn tổng timeout của từng bước khởi động.
+Khi bật E2EE, `require_e2ee=True` yêu cầu hai kênh cùng sẵn sàng.
+`stop()` đánh thức mọi lệnh `wait_until_connected()` để trả `False`
+ngay cả khi đang khởi động hoặc kết nối lại.
 Khi lỗi xảy ra, wrapper giữ chuỗi exception gốc và cho biết bước thất bại,
 không để timeout bên ngoài che mất lỗi `contract`, `regular ready` hoặc `E2EE ready`.
 

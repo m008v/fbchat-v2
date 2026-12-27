@@ -5,6 +5,7 @@ import io
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from queue import Empty, Queue
 from typing import Any
@@ -2096,6 +2097,33 @@ def test_listener_state_flags_follow_bridge_events(mock_dataFB: dict[str, Any]) 
     assert not listener._e2ee_connected.is_set()
 
 
+@pytest.mark.parametrize("phase", ["startup", "regular", "e2ee", "terminal"])
+def test_listener_stop_wakes_all_readiness_waiters(
+    mock_dataFB: dict[str, Any], phase: str
+) -> None:
+    listener = e2ee.listeningE2EEEvent(mock_dataFB)
+    if phase != "startup":
+        listener._startup_done.set()
+        listener._set_ready_flags(regular=phase != "regular")
+    started = threading.Barrier(3)
+
+    def await_connection() -> bool:
+        started.wait(timeout=2)
+        return listener.wait_until_connected(3, require_e2ee=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        waiters = [pool.submit(await_connection) for _ in range(2)]
+        started.wait(timeout=2)
+        assert not wait(waiters, timeout=0.05).done
+        if phase == "terminal":
+            listener._latch_terminal("auth_required")
+        else:
+            listener.stop()
+        for waiter in waiters:
+            assert waiter.result(timeout=1) is False
+        assert listener.wait_until_connected(0, require_e2ee=True) is False
+
+
 def test_listener_waits_for_reconnect_after_startup(
     mock_dataFB: dict[str, Any],
 ) -> None:
@@ -2106,9 +2134,9 @@ def test_listener_waits_for_reconnect_after_startup(
 
     def publish_reconnect() -> None:
         time.sleep(0.05)
-        listener._connected.set()
+        listener._set_ready_flags(regular=True)
         time.sleep(0.05)
-        listener._e2ee_connected.set()
+        listener._set_ready_flags(e2ee=True)
 
     publisher = threading.Thread(target=publish_reconnect)
     publisher.start()
