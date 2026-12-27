@@ -44,6 +44,7 @@ from _core._http import (
 )
 from _core._utils import generate_client_id, generate_session_id, json_minimal
 from _features._thread import _all_thread_data
+from _messaging._mqtt_client import connack_rc, mqtt_client_options
 from _messaging._mqtt_proxy import configure_mqtt_proxy, parse_mqtt_proxy
 from _messaging._reconnect import (
     ConnectionCallback,
@@ -553,19 +554,26 @@ class listeningEvent:
         return True
 
     def _on_connect(
-        self, client: mqtt.Client, userdata: Any, flags: Any, rc: int
+        self,
+        client: mqtt.Client,
+        userdata: Any,
+        flags: Any,
+        reason_code: object,
+        properties: object | None = None,
     ) -> None:
         if not self._is_current_client(client):
             return
         if self._stop_event.is_set():
             client.disconnect()
             return
+        rc = connack_rc(reason_code)
         if rc != 0:
-            reason = (
-                "auth_required"
-                if rc in (4, 5)
-                else "network" if rc == 3 else "protocol"
-            )
+            if rc in (4, 5):
+                reason = "auth_required"
+            elif rc == 3:
+                reason = "network"
+            else:
+                reason = "protocol"
             if reason != "network":
                 self._mark_fatal(reason)
             else:
@@ -636,7 +644,14 @@ class listeningEvent:
         self._reconnect_requested.set()
         client.disconnect()
 
-    def _on_disconnect(self, client: mqtt.Client, userdata: Any, rc: int) -> None:
+    def _on_disconnect(
+        self,
+        client: mqtt.Client,
+        userdata: Any,
+        disconnect_flags: object,
+        reason_code: object | None = None,
+        properties: object | None = None,
+    ) -> None:
         if not self._is_current_client(client):
             return
         if not self._stop_event.is_set() and self._fatal_reason is None:
@@ -664,13 +679,8 @@ class listeningEvent:
         }
         host = f"wss://edge-chat.facebook.com/chat?region=eag&sid={session_id}"
         parsed_host = urlparse(host)
-        client_options: dict[str, Any] = dict(
-            client_id="mqttwsclient",
-            clean_session=True,
-            protocol=mqtt.MQTTv31,
-            transport="websockets",
-        )
-        # One supervisor owns retry timing. Paho 1.x has no constructor flag.
+        client_options = mqtt_client_options()
+        # One supervisor owns retry timing, even for legacy constructors.
         try:
             client = mqtt.Client(**client_options, reconnect_on_failure=False)
         except TypeError:
