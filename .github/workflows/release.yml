@@ -202,12 +202,16 @@ jobs:
         run: >-
           python -m pip install --disable-pip-version-check
           "build==1.5.0" "hatchling==1.32.0" "twine==7.0.0"
+      # Keep digest verification, but avoid unzip-stream's deprecated Buffer() (actions/toolkit#2003).
       - name: Download bridge artifacts
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: all-binaries
+          path: bridge-archives
           pattern: fbchat-bridge-e2ee-*
-          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Unpack bridge binaries
+        run: python scripts/release_artifacts.py unpack bridge-archives all-binaries
       - name: Bind bridge checksums
         env:
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
@@ -285,15 +289,21 @@ jobs:
           ref: ${{ needs.resolve-release.outputs.sha }}
           persist-credentials: false
       - name: Download verified bridge assets
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: verified-bridge-assets
-          path: verified-assets
+          path: verified-archives/bridge
+          skip-decompress: true
+          digest-mismatch: error
       - name: Download verified Python distributions
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: verified-python-distributions
-          path: verified-assets
+          path: verified-archives/python
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Unpack verified release assets
+        run: python scripts/release_artifacts.py unpack verified-archives verified-assets
       - name: Re-verify downloaded release payload
         shell: bash
         env:

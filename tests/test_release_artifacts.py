@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import stat
 import tarfile
 import zipfile
 from pathlib import Path
@@ -12,6 +13,7 @@ from scripts.release_artifacts import (
     bind_checksums,
     collect_binary_digests,
     render_checksum_module,
+    unpack_artifacts,
     validate_release_tag,
     verify_distributions,
     verify_manifest,
@@ -45,6 +47,64 @@ def _write_distributions(dist_dir: Path, checksum_source: str) -> None:
         info = tarfile.TarInfo(f"fbchat_v2-2.4.3/src/{CHECKSUM_MODULE_MEMBER}")
         info.size = len(payload)
         sdist.addfile(info, io.BytesIO(payload))
+
+
+def test_unpack_merges_separate_downloads_with_the_same_blob_name(
+    tmp_path: Path,
+) -> None:
+    archives = tmp_path / "archives"
+    assets = tmp_path / "assets"
+    for group in ("bridge", "python"):
+        (archives / group).mkdir(parents=True)
+        with zipfile.ZipFile(archives / group / "artifact", "w") as archive:
+            archive.writestr(f"{group}.tar.gz", b"\x00\xff")
+            archive.writestr(f"SHA256SUMS-{group}", group)
+
+    unpack_artifacts(archives, assets)
+
+    assert {path.name: path.read_bytes() for path in assets.iterdir()} == {
+        "bridge.tar.gz": b"\x00\xff",
+        "python.tar.gz": b"\x00\xff",
+        "SHA256SUMS-bridge": b"bridge",
+        "SHA256SUMS-python": b"python",
+    }
+
+
+def test_unpack_rejects_collisions_between_artifacts(tmp_path: Path) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    for name in ("first", "second"):
+        with zipfile.ZipFile(archives / name, "w") as archive:
+            archive.writestr("SHA256SUMS", name)
+
+    with pytest.raises(FileExistsError):
+        unpack_artifacts(archives, tmp_path / "assets")
+    assert (tmp_path / "assets" / "SHA256SUMS").read_bytes() == b"first"
+
+
+@pytest.mark.parametrize(
+    "name", ["../escape", r"..\escape", "/escape", "dir/file", "link"]
+)
+def test_unpack_rejects_unsafe_members(tmp_path: Path, name: str) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    member = zipfile.ZipInfo(name)
+    if name == "link":
+        member.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(archives / "artifact.zip", "w") as archive:
+        archive.writestr(member, "../escape")
+
+    with pytest.raises(RuntimeError, match="ZIP không hợp lệ"):
+        unpack_artifacts(archives, tmp_path / "assets")
+    assert not (tmp_path / "escape").exists()
+    assert not any((tmp_path / "assets").iterdir())
+
+
+def test_unpack_rejects_empty_download(tmp_path: Path) -> None:
+    archives = tmp_path / "archives"
+    archives.mkdir()
+    with pytest.raises(RuntimeError, match="Không có file"):
+        unpack_artifacts(archives, tmp_path / "assets")
 
 
 def test_bind_and_verify_final_distributions(tmp_path: Path) -> None:

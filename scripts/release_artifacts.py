@@ -6,6 +6,8 @@ import argparse
 import ast
 import hashlib
 import re
+import shutil
+import stat
 import sys
 import tarfile
 import zipfile
@@ -55,6 +57,30 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def unpack_artifacts(archives_dir: Path, output_dir: Path) -> None:
+    """Merge flat release ZIPs without depending on the blob's download filename."""
+    output_dir.mkdir()
+    for path in sorted(archives_dir.rglob("*")):
+        if path.is_dir():
+            continue
+        with zipfile.ZipFile(path) as archive:
+            for member in archive.infolist():
+                name = member.orig_filename
+                file_type = stat.S_IFMT(member.external_attr >> 16)
+                if file_type not in (0, stat.S_IFREG) or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.+-]*", name
+                ):
+                    raise RuntimeError(f"Thành phần ZIP không hợp lệ: {name!r}")
+                # Never let another artifact replace a file from an earlier ZIP.
+                with (
+                    archive.open(member) as source,
+                    (output_dir / name).open("xb") as dest,
+                ):
+                    shutil.copyfileobj(source, dest)
+    if not any(output_dir.iterdir()):
+        raise RuntimeError(f"Không có file trong các ZIP ở {archives_dir}")
 
 
 def collect_binary_digests(directory: Path) -> dict[str, str]:
@@ -265,6 +291,10 @@ def parse_args() -> argparse.Namespace:
     validate.add_argument("--release-tag", required=True)
     validate.add_argument("--project-file", type=Path, default=Path("pyproject.toml"))
 
+    unpack = subparsers.add_parser("unpack", help="Giải nén các ZIP của GitHub Actions")
+    unpack.add_argument("archives_dir", type=Path)
+    unpack.add_argument("output_dir", type=Path)
+
     bind = subparsers.add_parser("bind", help="Ghi checksum vào source trước khi build")
     bind.add_argument("--release-tag", required=True)
     bind.add_argument("--project-file", type=Path, default=Path("pyproject.toml"))
@@ -285,6 +315,10 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if args.command == "unpack":
+        unpack_artifacts(args.archives_dir, args.output_dir)
+        return 0
+
     version = _common_release_context(args)
     if args.command == "bind":
         bind_checksums(
