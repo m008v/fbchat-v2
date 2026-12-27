@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
+from inspect import iscoroutine
 from typing import TYPE_CHECKING, Any, TypeAlias, overload
+from urllib.request import getproxies
 
 import httpx
 
@@ -68,6 +70,91 @@ def normalize_proxy(value: str | None) -> str | None:
     ):
         raise ValueError("Proxy cần dùng HTTP, HTTPS hoặc SOCKS5, không kèm path.")
     return str(url)
+
+
+class _SocksTrace:
+    """Release a SOCKS stream if setup fails before the pool takes ownership."""
+
+    def __init__(self, request: httpx.Request, *, blocking: bool) -> None:
+        # Redirects copy extensions and can change the target scheme.
+        previous = request.extensions.get("trace")
+        self._previous: Callable[..., Any] | None = (
+            previous._previous if isinstance(previous, _SocksTrace) else previous
+        )
+        self._handoff = (
+            "socks.start_tls.complete"
+            if request.url.scheme == "https"
+            else "socks.setup_socks5_connection.complete"
+        )
+        self._blocking = blocking
+        self._stream: Any = None
+
+    def _release(self, name: str, interrupted: bool) -> Any:
+        if interrupted or name in (
+            "socks.setup_socks5_connection.failed",
+            "socks.start_tls.failed",
+        ):
+            stream, self._stream = self._stream, None
+            return stream
+        if name == self._handoff:
+            self._stream = None
+        return None
+
+    def __call__(self, name: str, info: dict[str, Any]) -> Any:
+        # httpcore 1.0.9 leaves this stream unowned if negotiation fails.
+        # Retain only the stream, never SOCKS handshake arguments or credentials.
+        if name in ("socks.connect_tcp.complete", "socks.start_tls.complete"):
+            self._stream = info.get("return_value")
+        if not self._blocking:
+            return self._async_trace(name, info)
+        interrupted = True
+        try:
+            if self._previous is not None:
+                result = self._previous(name, info)
+                if iscoroutine(result):
+                    result.close()
+                    raise TypeError(
+                        "Blocking HTTP requires a synchronous trace callback."
+                    )
+            interrupted = False
+        finally:
+            stream = self._release(name, interrupted)
+            if stream is not None:
+                stream.close()
+
+    async def _async_trace(self, name: str, info: dict[str, Any]) -> None:
+        interrupted = True
+        try:
+            if self._previous is not None:
+                await self._previous(name, info)
+            interrupted = False
+        finally:
+            stream = self._release(name, interrupted)
+            if stream is not None:
+                await stream.aclose()
+
+
+def _socks_hooks(
+    proxy: str | None, *, blocking: bool = False, trust_env: bool = False
+) -> dict[str, list[Callable[..., Any]]] | None:
+    if proxy is None and trust_env:
+        # Leave route selection, including NO_PROXY, entirely to HTTPX.
+        proxies = getproxies()
+        if not any(
+            proxies.get(key, "").lower().startswith(("socks5://", "socks5h://"))
+            for key in ("http", "https", "all")
+        ):
+            return None
+    elif not proxy or not proxy.startswith("socks5://"):
+        return None
+
+    def install(request: httpx.Request) -> None:
+        request.extensions["trace"] = _SocksTrace(request, blocking=blocking)
+
+    async def install_async(request: httpx.Request) -> None:
+        install(request)
+
+    return {"request": [install if blocking else install_async]}
 
 
 def _request_options(request_kwargs: Mapping[str, Any]) -> _RequestOptions:
@@ -158,10 +245,12 @@ def _request_blocking(
     if client is not None:
         _apply_injected_options(options, request_kwargs)
         return _dispatch(client, method, options)
+    trust_env = not options.proxy_overridden
     with httpx.Client(
         verify=options.verify,
         proxy=options.proxy,
-        trust_env=not options.proxy_overridden,
+        event_hooks=_socks_hooks(options.proxy, blocking=True, trust_env=trust_env),
+        trust_env=trust_env,
         timeout=options.timeout,
     ) as owned_client:
         return _dispatch(owned_client, method, options)
@@ -179,10 +268,12 @@ async def _request_async(
     if client is not None:
         _apply_injected_options(options, request_kwargs)
         return await _dispatch(client, method, options)
+    trust_env = not options.proxy_overridden
     async with httpx.AsyncClient(
         verify=options.verify,
         proxy=options.proxy,
-        trust_env=not options.proxy_overridden,
+        event_hooks=_socks_hooks(options.proxy, trust_env=trust_env),
+        trust_env=trust_env,
         timeout=options.timeout,
     ) as owned_client:
         return await _dispatch(owned_client, method, options)
