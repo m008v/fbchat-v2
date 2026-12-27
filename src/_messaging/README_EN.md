@@ -486,9 +486,7 @@ def enqueue(event: dict) -> None:
     events.put_nowait(event)
 
 
-listener.on_message(
-    lambda event: loop.call_soon_threadsafe(enqueue, event)
-)
+listener.on_message(lambda event: loop.call_soon_threadsafe(enqueue, event))
 task = asyncio.create_task(listener.connect_mqtt())
 ```
 
@@ -847,9 +845,7 @@ async def run(data_fb: dict) -> None:
             queue.get_nowait()
         queue.put_nowait(event)
 
-    listener.on_message(
-        lambda event: loop.call_soon_threadsafe(enqueue, event)
-    )
+    listener.on_message(lambda event: loop.call_soon_threadsafe(enqueue, event))
     listener_task = asyncio.create_task(listener.connect_mqtt())
 
     try:

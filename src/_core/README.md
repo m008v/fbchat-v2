@@ -115,8 +115,7 @@ Các field bắt buộc được liệt kê trong `_session.REQUIRED_SESSION_FIE
 async def dataGetHome(
     setCookies: str | None = None,
     storage: SessionStorage | None = None,
-) -> dict[str, Any] | None:
-    ...
+) -> dict[str, Any] | None: ...
 ```
 
 Cách xử lý:

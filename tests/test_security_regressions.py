@@ -60,8 +60,7 @@ def _prepare_release(
     version = "9.8.7"
     binary_name = "fbchat-bridge-e2ee-windows-amd64.exe"
     download_url = (
-        "https://github.com/m008v/fbchat-v2/releases/download/"
-        f"v{version}/{binary_name}"
+        f"https://github.com/m008v/fbchat-v2/releases/download/v{version}/{binary_name}"
     )
     expected = hashlib.sha256(content).hexdigest()
     asset: dict[str, Any] = {
@@ -80,7 +79,7 @@ def _prepare_release(
 
     def get_release(url: str, **kwargs: Any) -> _ReleaseResponse:
         assert url == (
-            "https://api.github.com/repos/m008v/fbchat-v2/releases/tags/" f"v{version}"
+            f"https://api.github.com/repos/m008v/fbchat-v2/releases/tags/v{version}"
         )
         assert kwargs["follow_redirects"] is True
         return _ReleaseResponse({"tag_name": f"v{version}", "assets": [asset]}, url)

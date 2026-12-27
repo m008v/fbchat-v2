@@ -43,11 +43,12 @@ def _check_links(source: Path, *, docs_only: bool = False) -> None:
         if parsed.scheme or parsed.netloc:
             continue
         relative = unquote(parsed.path)
-        destination = (
-            ROOT / relative.lstrip("/")
-            if relative.startswith("/")
-            else source.parent / relative if relative else source
-        )
+        if relative.startswith("/"):
+            destination = ROOT / relative.lstrip("/")
+        elif relative:
+            destination = source.parent / relative
+        else:
+            destination = source
         if docs_only and "docs" not in destination.parts:
             continue
         assert destination.exists(), (source, target)

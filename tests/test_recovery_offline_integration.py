@@ -339,8 +339,10 @@ def test_real_worker_stop_request_cancels_and_releases_owned_resources(
         try:
             path = args.output_dir / "report.json"
             wait_for(
-                lambda: path.exists()
-                and recovery.read_object(path).get("status") == "cold_restart_ready"
+                lambda: (
+                    path.exists()
+                    and recovery.read_object(path).get("status") == "cold_restart_ready"
+                )
             )
             (args.output_dir / "stop.request").touch()
         except BaseException as error:

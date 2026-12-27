@@ -81,9 +81,11 @@ class _BridgeEventQueue(queue.Queue[dict[str, Any]]):
         """Áp dụng trạng thái bị loại trước các event còn lại, đúng thứ tự FIFO."""
         with self.not_empty:
             if not self.not_empty.wait_for(
-                lambda: self._pending_state is not None
-                or self._qsize() > 0
-                or (sys.version_info >= (3, 13) and self.is_shutdown),
+                lambda: (
+                    self._pending_state is not None
+                    or self._qsize() > 0
+                    or (sys.version_info >= (3, 13) and self.is_shutdown)
+                ),
                 timeout,
             ):
                 raise queue.Empty

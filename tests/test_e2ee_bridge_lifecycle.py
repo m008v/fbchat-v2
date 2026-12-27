@@ -306,7 +306,7 @@ def test_bridge_stderr_preserves_unicode_and_redacts_across_chunk_boundaries(
         f"""
         import sys
 
-        sys.stderr.buffer.write({payload.encode('utf-8')!r})
+        sys.stderr.buffer.write({payload.encode("utf-8")!r})
         sys.stderr.flush()
         {_contract_script()}
         """,

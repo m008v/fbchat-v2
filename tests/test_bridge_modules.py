@@ -50,9 +50,8 @@ def test_bridge_modules_stay_under_size_limit_and_form_strict_dag() -> None:
             assert line_count < 1050, f"{path} quá dài ({line_count} dòng)"
             for dep in _internal_messaging_imports(path):
                 if dep in rank:
-                    assert (
-                        rank[dep] < rank[name]
-                    ), f"Vi phạm DAG import: {name} phụ thuộc {dep}"
+                    message = f"Vi phạm DAG import: {name} phụ thuộc {dep}"
+                    assert rank[dep] < rank[name], message
 
 
 @pytest.mark.parametrize("prefix", ["_messaging", "fbchat_v2._messaging"])

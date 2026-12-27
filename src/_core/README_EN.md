@@ -115,8 +115,7 @@ Fields required by `_session.REQUIRED_SESSION_FIELDS`:
 async def dataGetHome(
     setCookies: str | None = None,
     storage: SessionStorage | None = None,
-) -> dict[str, Any] | None:
-    ...
+) -> dict[str, Any] | None: ...
 ```
 
 Flow:
