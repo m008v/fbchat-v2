@@ -15,6 +15,7 @@ BRIDGE_MODULES = (
     "_bridge_errors",
     "_bridge_event_queue",
     "_bridge_binary",
+    "_bridge_pipes",
     "_bridge_process",
     "_bridge_watchdog",
     "_listening_e2ee",

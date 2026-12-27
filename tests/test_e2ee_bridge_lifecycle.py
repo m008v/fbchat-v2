@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -20,6 +21,11 @@ from _messaging import _send_e2ee as e2ee_sender
 
 def _write_bridge_script(tmp_path: Path, source: str) -> tuple[str, ...]:
     return write_bridge_script(tmp_path / "fake_bridge.py", source)
+
+
+def _assert_pipes_closed(proc: subprocess.Popen[bytes]) -> None:
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        assert stream is not None and stream.closed
 
 
 def _wait_for_event(
@@ -93,6 +99,55 @@ def test_bridge_subprocess_contract_and_shutdown_are_hermetic(tmp_path: Path) ->
     finally:
         bridge.close()
     assert proc.poll() is not None
+    _assert_pipes_closed(proc)
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["close", "respawn"])
+def test_bridge_releases_pipes_after_child_already_exited(
+    tmp_path: Path, recover: bool
+) -> None:
+    command = _write_bridge_script(tmp_path, _contract_script())
+    bridge = e2ee._BridgeProcess(Path(command[0]), command=command)
+    bridge.BASE_BACKOFF = 0
+    child = bridge._proc
+    try:
+        child.kill()
+        child.wait(timeout=5)
+        if recover:
+            assert bridge._recover_process(0) == (True, 1)
+            _assert_pipes_closed(child)
+            assert bridge._proc is not child
+            assert bridge._validate_contract()["protocolVersion"] == 1
+    finally:
+        bridge.close()
+    _assert_pipes_closed(child)
+    _assert_pipes_closed(bridge._proc)
+
+
+def test_terminal_callback_can_close_bridge_from_reader(tmp_path: Path, capsys) -> None:
+    command = _write_bridge_script(
+        tmp_path,
+        """
+        import json, sys
+
+        request = json.loads(sys.stdin.readline())
+        print(json.dumps({"id": request["id"], "ok": True, "data": {}}), flush=True)
+        event = {"type": "bridge_fatal", "timestamp": 0, "data": {}, "reason": "protocol"}
+        print(json.dumps({"event": event}), flush=True)
+        sys.stdin.read()
+        """,
+    )
+    bridge = e2ee._BridgeProcess(Path(command[0]), command=command)
+    bridge._on_terminal = lambda reason: bridge.close()
+    try:
+        bridge.call_blocking("hello", timeout=5)
+        bridge._reader.join(timeout=5)
+        assert not bridge._reader.is_alive()
+        assert bridge._proc.poll() is not None
+        _assert_pipes_closed(bridge._proc)
+        assert "stdout read failed" not in capsys.readouterr().err
+    finally:
+        bridge.close()
 
 
 def test_bridge_fixture_runs_in_managed_process(tmp_path: Path) -> None:
@@ -812,8 +867,9 @@ def test_safe_print_escapes_unicode_for_cp1252_console() -> None:
     stream.close()
 
 
-def test_bridge_spawn_reaps_process_when_reader_thread_cannot_start(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("worker", ["reader", "stderr", "writer"])
+def test_bridge_spawn_reaps_process_when_thread_cannot_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worker: str
 ) -> None:
     command = _write_bridge_script(
         tmp_path,
@@ -826,6 +882,7 @@ def test_bridge_spawn_reaps_process_when_reader_thread_cannot_start(
     )
     created: list[Any] = []
     real_popen = e2ee.subprocess.Popen
+    real_start = threading.Thread.start
 
     def tracked_popen(*args: Any, **kwargs: Any) -> Any:
         proc = real_popen(*args, **kwargs)
@@ -833,7 +890,9 @@ def test_bridge_spawn_reaps_process_when_reader_thread_cannot_start(
         return proc
 
     def fail_thread_start(self: threading.Thread) -> None:
-        raise RuntimeError("thread runtime unavailable")
+        if self.name.startswith(f"bridge-{worker}-"):
+            raise RuntimeError("thread runtime unavailable")
+        real_start(self)
 
     monkeypatch.setattr(e2ee.subprocess, "Popen", tracked_popen)
     monkeypatch.setattr(e2ee.threading.Thread, "start", fail_thread_start)
@@ -843,6 +902,7 @@ def test_bridge_spawn_reaps_process_when_reader_thread_cannot_start(
 
     assert len(created) == 1
     assert created[0].poll() is not None
+    _assert_pipes_closed(created[0])
 
 
 def test_stale_reader_exit_cannot_stop_new_generation_writer(tmp_path: Path) -> None:
@@ -852,6 +912,7 @@ def test_stale_reader_exit_cannot_stop_new_generation_writer(tmp_path: Path) -> 
     old_writer_queue = bridge._writer_queue
     try:
         bridge._terminate_process(old_proc, graceful_timeout=0.0)
+        _assert_pipes_closed(old_proc)
         new_generation = bridge._spawn()
         assert new_generation == old_generation + 1
 
@@ -1286,6 +1347,7 @@ def test_blocked_pipe_write_honors_timeout_and_close_is_bounded(tmp_path: Path) 
         bridge.close()
         assert time.monotonic() - started < 2.0
         assert proc.poll() is not None
+        _assert_pipes_closed(proc)
     finally:
         bridge.close()
         caller.join(timeout=1.0)

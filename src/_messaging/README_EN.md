@@ -59,6 +59,7 @@ src/fbchat_v2/_messaging/
 ├── _bridge_redaction.py      # Log/secret redaction and event shape guard
 ├── _bridge_errors.py         # Protocol constants and bridge error classifier
 ├── _bridge_binary.py         # Binary discovery, SHA-256 check, and download
+├── _bridge_pipes.py          # Wait for I/O workers and close each child process's pipes
 ├── _bridge_process.py        # Subprocess RPC and stdin/stdout pipe loops
 ├── _bridge_watchdog.py       # Health probe and generation respawn watchdog
 ├── _reconnect.py             # Retry policy and connection status
