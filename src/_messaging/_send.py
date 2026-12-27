@@ -19,7 +19,6 @@ Author: @m008v (MinhHuyDev)
 
 from __future__ import annotations
 
-import json
 import random
 import time
 from typing import Any
@@ -30,6 +29,8 @@ from _core._utils import (
     formAll,
     gen_threading_id,
     mainRequests,
+    messaging_failure,
+    parse_json_response,
     send_request,
     send_request_async,
 )
@@ -55,11 +56,17 @@ _ATTACHMENT_FIELDS = {
 }
 
 
+def _has_id(value: object) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return type(value) is int and value > 0
+
+
 def _validate_inputs(
     content: str,
     thread_id: str | int | list[str | int],
     attachment_type: str | None,
-    attachment_id: str | int | list[str | int] | None,
+    attachment_ids: list[str | int] | None,
     chat_type: str | None,
     reply_message: bool | None,
     message_id: str | None,
@@ -78,9 +85,13 @@ def _validate_inputs(
             f"typeAttachment không hợp lệ: {attachment_type}. "
             f"Hỗ trợ: {', '.join(_ATTACHMENT_FIELDS)}."
         )
-    if (attachment_type is None) != (attachment_id is None):
+    if (attachment_type is None) != (attachment_ids is None):
         raise ValueError("typeAttachment và attachmentID phải được truyền cùng nhau.")
-    if not content and attachment_id is None:
+    if attachment_ids is not None and (
+        not attachment_ids or not all(_has_id(item) for item in attachment_ids)
+    ):
+        raise ValueError("attachmentID phải chứa ít nhất một ID và mọi ID phải hợp lệ.")
+    if not content and attachment_ids is None:
         raise ValueError("Tin nhắn phải có nội dung hoặc attachment.")
     if reply_message and not message_id:
         raise ValueError("messageID là bắt buộc khi replyMessage=True.")
@@ -96,11 +107,16 @@ def _build_form(
     reply_message: bool | None,
     message_id: str | None,
 ) -> dict[str, Any]:
+    attachment_ids = (
+        attachment_id
+        if attachment_id is None or isinstance(attachment_id, list)
+        else [attachment_id]
+    )
     _validate_inputs(
         content,
         thread_id,
         attachment_type,
-        attachment_id,
+        attachment_ids,
         chat_type,
         reply_message,
         message_id,
@@ -145,11 +161,8 @@ def _build_form(
     )
     if reply_message:
         data_form["replied_to_message_id"] = message_id
-    if attachment_type is not None and attachment_id is not None:
+    if attachment_type is not None and attachment_ids is not None:
         data_form["has_attachment"] = True
-        attachment_ids = (
-            attachment_id if isinstance(attachment_id, list) else [attachment_id]
-        )
         field = _ATTACHMENT_FIELDS[attachment_type]
         for index, value in enumerate(attachment_ids):
             data_form[f"{field}[{index}]"] = value
@@ -157,34 +170,41 @@ def _build_form(
 
 
 def _parse_response(text: str) -> dict[str, Any]:
-    payload = text.strip()
-    if payload.startswith("for (;;);"):
-        payload = payload[len("for (;;);") :].lstrip()
     try:
-        response = json.loads(payload)
-    except json.JSONDecodeError:
+        response = parse_json_response(text, strip_for_loop_prefix=True)
+    except ValueError:
         return {
             "error": 1,
             "payload": {"error-description": "Facebook trả về JSON không hợp lệ."},
         }
 
-    actions = (response.get("payload") or {}).get("actions") or []
-    if actions and isinstance(actions[0], dict):
-        action = actions[0]
-        if action.get("message_id"):
-            return {
-                "success": 1,
-                "payload": {
-                    "messageID": action["message_id"],
-                    "timestamp": action.get("timestamp"),
-                },
-            }
+    failure = messaging_failure(response)
+    payload = response.get("payload")
+    actions = payload.get("actions") if isinstance(payload, dict) else None
+    action = actions[0] if isinstance(actions, list) and actions else None
+    if (
+        failure is None
+        and isinstance(action, dict)
+        and _has_id(action.get("message_id"))
+    ):
+        return {
+            "success": 1,
+            "payload": {
+                "messageID": action["message_id"],
+                "timestamp": action.get("timestamp"),
+            },
+        }
+
+    error = failure or response
+    description = error.get("errorDescription")
+    if not isinstance(description, str) or not description.strip():
+        description = "Facebook không xác nhận tin nhắn đã gửi."
+    code = error.get("error")
     return {
         "error": 1,
         "payload": {
-            "error-description": response.get("errorDescription")
-            or "Facebook không xác nhận tin nhắn đã gửi.",
-            "error-code": response.get("error"),
+            "error-description": description,
+            "error-code": code if isinstance(code, (int, str)) else None,
         },
     }
 

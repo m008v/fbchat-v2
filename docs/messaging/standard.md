@@ -92,10 +92,17 @@ Nếu `replyMessage=True` mà thiếu `messageID`, API báo `ValueError` trướ
 - `typeChat` khác `None` hoặc `"user"`.
 - `typeAttachment` ngoài `gif`, `image`, `video`, `file`, `audio`.
 - Chỉ truyền một trong hai `typeAttachment` và `attachmentID`.
+- `attachmentID` là danh sách rỗng hoặc chứa ID không hợp lệ. Mỗi ID phải là
+  số nguyên dương hoặc chuỗi có ít nhất một ký tự khác khoảng trắng.
 - Cả nội dung lẫn tệp đính kèm đều rỗng.
 - Danh sách người nhận rỗng hoặc chứa ID rỗng.
 
 Mỗi lần gọi tạo form riêng nên có thể chạy đồng thời. `sender.results` chỉ giữ kết quả của lần gọi hoàn tất gần nhất; hãy dùng dict được hàm trả về để xử lý kết quả của từng lần gửi.
+
+`send()` và `send_blocking()` chỉ báo thành công khi `payload.actions[0].message_id`
+hợp lệ. Nếu phản hồi HTTP 200 có `error` hoặc `errors` báo lỗi, hoặc có
+`success: false` ở cấp gốc hay trong `payload`, cả hai hàm trả về `error: 1`
+kể cả khi có ID tin nhắn. Phản hồi JSON sai cấu trúc cũng trả về `error: 1`.
 
 
 ## Upload và gửi attachment

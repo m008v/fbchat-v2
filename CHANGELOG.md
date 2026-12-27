@@ -9,6 +9,13 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `send()` và `send_blocking()` trả lỗi nếu phản hồi sai cấu trúc hoặc
+  báo gửi thất bại, kể cả khi có `message_id`.
+- Hai hàm gửi từ chối danh sách tệp đính kèm rỗng và ID không hợp lệ
+  trước khi gửi yêu cầu HTTP.
+
 ## [2.4.2] - 2026-12-21
 
 ### Fixed

@@ -243,7 +243,7 @@ await api().send(
 | `threadID` | ID người dùng, ID cuộc trò chuyện nhóm hoặc list ID người dùng |
 | `typeChat` | `"user"` cho người nhận trực tiếp, `None` cho cuộc trò chuyện nhóm |
 | `typeAttachment` | `gif`, `image`, `video`, `file`, `audio` |
-| `attachmentID` | Một ID hoặc list ID nhận được sau upload |
+| `attachmentID` | Một ID hoặc danh sách ID không rỗng sau upload. Mỗi ID là số nguyên dương hoặc chuỗi có ký tự khác khoảng trắng |
 | `replyMessage` | Thêm metadata trả lời tin nhắn |
 | `messageID` | ID tin nhắn gốc, bắt buộc khi trả lời |
 | `client` | `httpx.AsyncClient` dùng chung, không bắt buộc |
@@ -322,6 +322,10 @@ Khi parser hoặc server trả lỗi:
     },
 }
 ```
+
+`send()` và `send_blocking()` yêu cầu `payload.actions[0].message_id` hợp lệ.
+Nếu phản hồi báo lỗi ở cấp gốc hoặc trong `payload`, kể cả `success: false`,
+cả hai hàm trả `error: 1` dù đã có ID. JSON sai cấu trúc cũng trả `error: 1`.
 
 Đầu vào không hợp lệ gây `ValueError` trước khi gửi request. Mỗi lần gọi tạo form riêng nên nhiều coroutine có thể dùng chung một `SendAPI`. `sender.results` chỉ giữ kết quả của lần gọi hoàn tất gần nhất; hãy dùng dict được trả về để xử lý từng request.
 

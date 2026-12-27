@@ -242,7 +242,7 @@ await api().send(
 | `threadID` | User ID, group thread ID, or list of user IDs |
 | `typeChat` | `"user"` for direct recipients, `None` for a group thread |
 | `typeAttachment` | `gif`, `image`, `video`, `file`, or `audio` |
-| `attachmentID` | One ID or a list of uploaded IDs |
+| `attachmentID` | One uploaded ID or a nonempty list of IDs. Each ID must be a positive integer or a nonblank string |
 | `replyMessage` | Enable reply metadata |
 | `messageID` | Original message, required for a reply |
 | `client` | Optional reusable `httpx.AsyncClient` |
@@ -307,6 +307,11 @@ Server or parser error:
     },
 }
 ```
+
+`send()` and `send_blocking()` require a valid `payload.actions[0].message_id`.
+An explicit failure at the root or in `payload`, including `success: false`,
+returns `error: 1` even if an ID is present. Malformed JSON responses also
+return `error: 1`.
 
 Invalid input raises `ValueError` before a request. Each call builds its own form, so concurrent calls can share a sender. `sender.results` holds only the result of the most recently completed call; use the returned dictionary to handle each request.
 
