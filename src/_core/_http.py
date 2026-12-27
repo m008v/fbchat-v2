@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias, overload
 
 import httpx
 
@@ -107,15 +107,43 @@ def _request_options(request_kwargs: Mapping[str, Any]) -> _RequestOptions:
     )
 
 
-def _injected_kwargs(
+def _apply_injected_options(
     options: _RequestOptions, request_kwargs: Mapping[str, Any]
-) -> dict[str, Any]:
+) -> None:
     if options.proxy_overridden:
         raise ValueError("Cấu hình proxy khi tạo client, không truyền theo request.")
     # Omission inherits the client's phase limits. Explicit None disables them.
     if "timeout" in request_kwargs:
-        return {**options.kwargs, "timeout": options.timeout}
-    return options.kwargs
+        options.kwargs["timeout"] = options.timeout
+
+
+@overload
+def _dispatch(
+    client: httpx.Client, method: str, options: _RequestOptions
+) -> httpx.Response: ...
+
+
+@overload
+def _dispatch(
+    client: httpx.AsyncClient, method: str, options: _RequestOptions
+) -> Awaitable[httpx.Response]: ...
+
+
+def _dispatch(
+    client: httpx.Client | httpx.AsyncClient, method: str, options: _RequestOptions
+) -> httpx.Response | Awaitable[httpx.Response]:
+    kwargs = options.kwargs
+    if "cookies" not in kwargs:
+        send = client.post if method == "POST" else client.get
+        return send(options.url, **kwargs)
+
+    # Merge cookies on the first request only. The client's jar still controls
+    # redirects and subsequent calls. Only send() accepts these two overrides.
+    send_options: dict[str, Any] = {
+        key: kwargs.pop(key) for key in ("auth", "follow_redirects") if key in kwargs
+    }
+    request = client.build_request(method, options.url, **kwargs)
+    return client.send(request, **send_options)
 
 
 def _request_blocking(
@@ -128,17 +156,15 @@ def _request_blocking(
             raise ValueError("AccountTransport đã sở hữu client cho phiên này.")
         return scoped._request_from_worker(method, options)
     if client is not None:
-        send = client.post if method == "POST" else client.get
-        return send(options.url, **_injected_kwargs(options, request_kwargs))
+        _apply_injected_options(options, request_kwargs)
+        return _dispatch(client, method, options)
     with httpx.Client(
         verify=options.verify,
         proxy=options.proxy,
         trust_env=not options.proxy_overridden,
         timeout=options.timeout,
     ) as owned_client:
-        if method == "POST":
-            return owned_client.post(options.url, **options.kwargs)
-        return owned_client.get(options.url, **options.kwargs)
+        return _dispatch(owned_client, method, options)
 
 
 async def _request_async(
@@ -151,16 +177,15 @@ async def _request_async(
             raise ValueError("AccountTransport đã sở hữu client cho phiên này.")
         return await scoped._request(method, options)
     if client is not None:
-        send = client.post if method == "POST" else client.get
-        return await send(options.url, **_injected_kwargs(options, request_kwargs))
+        _apply_injected_options(options, request_kwargs)
+        return await _dispatch(client, method, options)
     async with httpx.AsyncClient(
         verify=options.verify,
         proxy=options.proxy,
         trust_env=not options.proxy_overridden,
         timeout=options.timeout,
     ) as owned_client:
-        async_send = owned_client.post if method == "POST" else owned_client.get
-        return await async_send(options.url, **options.kwargs)
+        return await _dispatch(owned_client, method, options)
 
 
 def post_blocking(

@@ -16,7 +16,7 @@ def test_api_init():
 
 def test_api_send(mock_dataFB):
     sender = api()
-    with patch("httpx.Client.post") as mock_post:
+    with patch("httpx.Client.send") as mock_post:
         mock_resp = Mock()
         mock_resp.text = 'for (;;);{"payload": {"actions": [{"message_id": "123456", "timestamp": 123456789}], "success": 1}}'
         mock_post.return_value = mock_resp
@@ -27,6 +27,7 @@ def test_api_send(mock_dataFB):
         assert result["payload"]["messageID"] == "123456"
         assert result["payload"]["timestamp"] == 123456789
         mock_post.assert_called_once()
+        assert mock_post.call_args.args[0].method == "POST"
 
 
 @pytest.mark.asyncio
@@ -42,22 +43,25 @@ def test_api_send(mock_dataFB):
 async def test_send_explicit_failure_overrides_message_id(mock_dataFB, level, failure):
     body = {"payload": {"actions": [{"message_id": "mid.1"}]}}
     (body if level == "root" else body["payload"]).update(failure)
-    sync_client = Mock(spec=httpx.Client)
-    async_client = Mock(spec=httpx.AsyncClient)
-    response = HttpxResponseMock(200, "for (;;);" + json.dumps(body))
-    sync_client.post.return_value = async_client.post.return_value = response
+    response = "for (;;);" + json.dumps(body)
+    sync_post = Mock(return_value=httpx.Response(200, text=response))
+    async_post = Mock(return_value=httpx.Response(200, text=response))
     args = (mock_dataFB, "Tin nhắn", "123")
-    result = await api().send(*args, client=async_client)
-
-    assert api().send_blocking(*args, client=sync_client) == result
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(async_post)
+    ) as async_client:
+        result = await api().send(*args, client=async_client)
+    with httpx.Client(transport=httpx.MockTransport(sync_post)) as sync_client:
+        assert api().send_blocking(*args, client=sync_client) == result
     assert result["error"] == 1
     assert "success" not in result
     assert result["payload"]["error-description"]
     if "error" in failure:
         assert result["payload"]["error-code"] == 42
         assert result["payload"]["error-description"] == "Từ chối gửi"
-    sync_client.post.assert_called_once()
-    async_client.post.assert_awaited_once()
+    for post in (sync_post, async_post):
+        post.assert_called_once()
+        assert post.call_args.args[0].method == "POST"
 
 
 @pytest.mark.parametrize(
@@ -77,7 +81,7 @@ async def test_send_explicit_failure_overrides_message_id(mock_dataFB, level, fa
 )
 def test_send_blocking_rejects_malformed_confirmation(mock_dataFB, text):
     client = Mock(spec=httpx.Client)
-    client.post.return_value = HttpxResponseMock(200, text)
+    client.send.return_value = HttpxResponseMock(200, text)
     result = api().send_blocking(mock_dataFB, "Tin nhắn", "123", client=client)
     assert result["error"] == 1
     assert "success" not in result
@@ -103,6 +107,8 @@ async def test_send_rejects_invalid_attachment_ids_before_http(
         await api().send(*args, client=async_client)
     sync_client.post.assert_not_called()
     async_client.post.assert_not_called()
+    sync_client.send.assert_not_called()
+    async_client.send.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -110,7 +116,7 @@ async def test_send_rejects_invalid_attachment_ids_before_http(
 )
 def test_send_attachment_only_preserves_ids(mock_dataFB, attachment_id, expected):
     client = Mock(spec=httpx.Client)
-    client.post.return_value = HttpxResponseMock(
+    client.send.return_value = HttpxResponseMock(
         200, '{"error":0,"errors":[],"payload":{"actions":[{"message_id":123}]}}'
     )
     result = api().send_blocking(
@@ -118,6 +124,8 @@ def test_send_attachment_only_preserves_ids(mock_dataFB, attachment_id, expected
     )
     assert result["success"] == 1
     assert result["payload"]["messageID"] == 123
-    form = client.post.call_args.kwargs["data"]
+    client.send.assert_called_once_with(client.build_request.return_value)
+    assert client.build_request.call_args.args[0] == "POST"
+    form = client.build_request.call_args.kwargs["data"]
     assert form["has_attachment"] is True
     assert [form[f"image_ids[{i}]"] for i in range(len(expected))] == expected

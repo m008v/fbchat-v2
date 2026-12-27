@@ -53,22 +53,21 @@ from _messaging._listening import listeningEvent
     ],
 )
 async def test_messaging_mutation_response(mock_dataFB, module, args, body, outcome):
-    client = Mock(spec=httpx.AsyncClient)
-    client.post.return_value = httpx.Response(
-        200,
-        request=httpx.Request("POST", "https://example.test/"),
-        text="for (;;);" + json.dumps(body),
+    respond = Mock(
+        return_value=httpx.Response(200, text="for (;;);" + json.dumps(body))
     )
-    if module is _unsend:
-        result = await module.func(*args, mock_dataFB, client=client)
-        assert result[outcome] == 1
-        assert set(result) == {outcome, "messages"}
-        assert result["messages"]
-    else:
-        result = await module.func(mock_dataFB, *args, client=client)
-        assert result["status"] == outcome
-        assert result["message"]
-    client.post.assert_awaited_once()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        if module is _unsend:
+            result = await module.func(*args, mock_dataFB, client=client)
+            assert result[outcome] == 1
+            assert set(result) == {outcome, "messages"}
+            assert result["messages"]
+        else:
+            result = await module.func(mock_dataFB, *args, client=client)
+            assert result["status"] == outcome
+            assert result["message"]
+    respond.assert_called_once()
+    assert respond.call_args.args[0].method == "POST"
 
 
 def test_nested_admin_code_keeps_the_specific_permission_error():

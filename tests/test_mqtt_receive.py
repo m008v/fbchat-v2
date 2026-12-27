@@ -576,17 +576,16 @@ async def test_overflow_does_not_publish_if_stopped_during_sequence_request(
     started = asyncio.Event()
     release = threading.Event()
 
-    def refresh(url, **kwargs):
+    def refresh(request, **kwargs):
+        assert request.method == "POST"
         loop.call_soon_threadsafe(started.set)
         assert release.wait(5)
         threads = {"sync_sequence_id": "42", "nodes": []}
         data = {"viewer": {"message_threads": threads}}
-        return httpx.Response(
-            200, request=httpx.Request("POST", url), json={"o0": {"data": data}}
-        )
+        return httpx.Response(200, request=request, json={"o0": {"data": data}})
 
     post = Mock(side_effect=refresh)
-    monkeypatch.setattr(httpx.Client, "post", post)
+    monkeypatch.setattr(httpx.Client, "send", post)
     message = SimpleNamespace(payload=b'{"errorCode":100}')
     task = asyncio.create_task(
         asyncio.to_thread(listener._on_message, client, None, message)

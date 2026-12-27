@@ -359,10 +359,11 @@ def test_mqtt_overflow_refreshes_sequence_once(mock_dataFB, previous, statuses):
         for status in statuses
     ]
 
-    with patch.object(httpx.Client, "post", side_effect=responses) as post:
+    with patch.object(httpx.Client, "send", side_effect=responses) as post:
         listener._on_message(client, None, message)
 
         post.assert_called_once()
+        assert post.call_args.args[0].method == "POST"
         assert listener.syncToken is None
         if statuses[0] == 403:
             assert listener._fatal_reason == "auth_required"
