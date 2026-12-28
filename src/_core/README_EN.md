@@ -199,8 +199,8 @@ Library-owned requests default to 60 seconds per phase.
 
 A read-only thread batch can be replayed once after a token refresh.
 If the replacement token is rejected, `session_refreshed` is false and
-`retry_after` gives the remaining cooldown. Writes are never replayed by
-the refresh logic.
+`retry_after` gives the remaining token refresh cooldown in seconds, up to 30.
+The refresh logic never replays writes.
 
 Shared transports:
 

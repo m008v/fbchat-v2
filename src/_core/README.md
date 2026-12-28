@@ -203,7 +203,8 @@ Client do thư viện tạo mặc định dùng 60 giây mỗi pha.
 
 Sau khi làm mới token, batch đọc danh sách thread được phát lại tối đa
 một lần. Nếu token mới tiếp tục bị bác, `session_refreshed=False` và
-`retry_after` là số giây còn phải chờ. Cơ chế refresh không phát lại lệnh ghi.
+`retry_after` là số giây còn phải chờ để làm mới token, tối đa 30 giây.
+Cơ chế refresh không phát lại lệnh ghi.
 
 Transport dùng chung:
 

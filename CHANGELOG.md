@@ -9,6 +9,11 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `AccountTransport` giới hạn `retry_after` ở 30 giây khi làm mới token để
+  tránh báo thời gian chờ dài hơn do sai số làm tròn.
+
 ## [2.4.3] - 2026-12-28
 
 ### Changed

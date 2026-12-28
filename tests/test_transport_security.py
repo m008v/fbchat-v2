@@ -13,7 +13,7 @@ from cryptography.fernet import Fernet
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 
-from _core import _traffic
+from _core import _traffic, _transport
 from _core._http import get_async
 from _core._session import dataGetHome
 from _core._storage import (
@@ -286,9 +286,16 @@ async def test_refresh_replays_the_known_read_only_batch_in_worker(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blocking", [False, True])
+@pytest.mark.parametrize("same_tick", [False, True], ids=["real-clock", "same-tick"])
 async def test_rejected_refresh_reports_cooldown_without_third_read(
-    monkeypatch, blocking
+    monkeypatch, blocking, same_tick
 ):
+    if same_tick:
+        # Hai lần đọc cùng một mốc có thể cho (226.1 + 30) - 226.1 > 30.
+        monkeypatch.setattr(
+            _transport, "time", SimpleNamespace(monotonic=lambda: 226.1)
+        )
+
     reads = []
     homes = []
     delayed_send = asyncio.Event()
@@ -340,6 +347,8 @@ async def test_rejected_refresh_reports_cooldown_without_third_read(
             await SendAPI().send(session, "fixture", 901)
         assert blocked.value.reason == "session_refresh_failed"
         assert 0 < blocked.value.retry_after <= rejected.value.retry_after
+        if same_tick:
+            assert blocked.value.retry_after == 30
         assert len(homes) == 2
 
 
