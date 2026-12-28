@@ -131,7 +131,7 @@ def check_page(
     check_links(doc, output, info)
     version = info["version"]
     site = info["site"]
-    canonical = site if lang == "vi" else site + LANGS[lang]
+    canonical = site + LANGS[lang]
     if required_tag(doc, "html")["lang"] != lang or len(doc.select("h1")) != 1:
         raise ValueError(f"Wrong locale or heading count in {lang}")
     if (
@@ -140,7 +140,11 @@ def check_page(
     ):
         raise ValueError(f"Wrong canonical URL in {lang}")
     alternates = {a["hreflang"]: a["href"] for a in doc.select("link[hreflang]")}
-    if alternates != {"vi": site, "en": site + LANGS["en"], "x-default": site}:
+    if alternates != {
+        "vi": site + LANGS["vi"],
+        "en": site + LANGS["en"],
+        "x-default": site,
+    }:
         raise ValueError(f"Wrong language links in {lang}")
     other = "en" if lang == "vi" else "vi"
     if required_tag(doc, "#langToggle")["href"] != LANGS[other]:
@@ -223,10 +227,12 @@ def check(output: Path) -> None:
         raise ValueError("Stale version.json")
     sitemap = ElementTree.parse(output / "sitemap.xml")
     if [el.text for el in sitemap.findall(".//{*}loc")] != [
-        info["site"],
+        info["site"] + LANGS["vi"],
         info["site"] + LANGS["en"],
     ]:
         raise ValueError("Invalid sitemap")
+    if (output / "index.html").read_bytes() != (output / LANGS["en"]).read_bytes():
+        raise ValueError("The landing page must serve the English guide by default")
     pages = {}
     for lang, path in LANGS.items():
         html = (output / path).read_text("utf-8")

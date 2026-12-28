@@ -6,6 +6,8 @@ let preloaderDismissScheduled = false;
 function beginPreloaderDismissal() {
   if (!preloader || preloader.hidden || preloader.classList.contains('preloader--hidden')) return;
 
+  // A scrollbar or a font swap can reflow long guides after the first paint.
+  alignInitialFragment();
   preloader.setAttribute('aria-busy', 'false');
   preloader.setAttribute('aria-hidden', 'true');
   preloader.classList.add('preloader--hidden');
@@ -683,11 +685,21 @@ setupTabs();
 addHeadingAnchors();
 updateScrollUI();
 
-syncSectionFromHash();
-window.addEventListener('pageshow', (event) => {
-  if (!event.persisted && location.hash) {
-    window.requestAnimationFrame(syncSectionFromHash);
+let initialFragment = location.hash;
+function alignInitialFragment() {
+  if (initialFragment && location.hash === initialFragment) syncSectionFromHash();
+}
+
+if (initialFragment) {
+  // Never pull readers back once they interact, navigate or restore a cached page.
+  const cancel = () => { initialFragment = ''; };
+  for (const type of ['pointerdown', 'wheel', 'keydown', 'hashchange', 'pagehide']) {
+    window.addEventListener(type, cancel, { once: true, passive: true });
   }
-}, { once: true });
+  alignInitialFragment();
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) window.requestAnimationFrame(alignInitialFragment);
+  }, { once: true });
+}
 
 dismissPreloader();

@@ -17,7 +17,7 @@ from markdown_it import MarkdownIt
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUTPUT = HERE / "dist"
-LANGS = {"vi": "index.html", "en": "en.html"}
+LANGS = {"vi": "vi.html", "en": "en.html"}
 MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
 VARIABLE = re.compile(r"{{([a-z_]+)}}")
 SUBTITLE = re.compile(r"^## (.+?) \{#([a-z][a-z0-9-]+)\}\s*$", re.M)
@@ -268,7 +268,7 @@ def render_page(language: str, fields: dict[str, str]) -> str:
         alt_lang=other,
         alt_page=LANGS[other],
         toggle=other.upper(),
-        canonical=fields["site"] + ("" if language == "vi" else LANGS[language]),
+        canonical=fields["site"] + LANGS[language],
     )
     links: list[str] = []
     sections: list[str] = []
@@ -326,7 +326,9 @@ def build(output: Path = OUTPUT) -> None:
         (output / filename).write_text(
             render_page(language, info), encoding="utf-8", newline="\n"
         )
-    urls = [info["site"], info["site"] + "en.html"]
+    # Serve English immediately, including when scripts or storage are disabled.
+    (output / "index.html").write_bytes((output / LANGS["en"]).read_bytes())
+    urls = [info["site"] + filename for filename in LANGS.values()]
     sitemap = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
     sitemap += "".join(f"  <url><loc>{escape(url)}</loc></url>\n" for url in urls)
     (output / "sitemap.xml").write_text(

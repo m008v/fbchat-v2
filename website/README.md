@@ -18,7 +18,11 @@ Chạy [các lệnh bên dưới](#commands) từ thư mục gốc của repo tr
 
 ### Kiểm tra và xem trước
 
-`check_docs.py` đối chiếu hai bản, đích liên kết nội bộ, lệnh cài đặt và cú pháp ví dụ. Bộ test riêng chạy một số ví dụ trên gói đã cài, dùng dữ liệu giả và không cần tài khoản Facebook. Đừng đưa cookie, khóa, phiên hay JID thật vào bài. Mở [bản Việt](http://127.0.0.1:8000/index.html) hoặc [bản Anh](http://127.0.0.1:8000/en.html) sau khi chạy máy chủ bên dưới.
+`check_docs.py` đối chiếu hai bản, đích liên kết nội bộ, lệnh cài đặt và cú pháp ví dụ. Bộ test riêng dùng Node.js để kiểm tra lựa chọn ngôn ngữ và chạy một số ví dụ trên gói Python đã cài, dùng dữ liệu giả và không cần tài khoản Facebook. Đừng đưa cookie, khóa, phiên hay JID thật vào bài.
+
+[Trang chủ](http://127.0.0.1:8000/) và `index.html` mở tiếng Anh lần đầu. Nút đổi ngôn ngữ lưu lựa chọn cho lần sau. Để chia sẻ đúng ngôn ngữ, dùng [vi.html](http://127.0.0.1:8000/vi.html) hoặc [en.html](http://127.0.0.1:8000/en.html).
+
+Thử [liên kết đến mục xử lý lỗi](http://127.0.0.1:8000/en.html#errors-ping) ở chiều rộng 390 px và trên desktop. Đổi ngôn ngữ hai lần. Khi trang tải xong, câu hỏi phải mở và nằm ngay dưới thanh điều hướng. Kiểm tra dấu trong “Khắc phục lỗi” và `E2EE sẵn sàng.` khi thay font.
 
 <a id="en"></a>
 
@@ -36,7 +40,11 @@ Run the [shared commands](#commands) from the repository root in a fresh environ
 
 ### Check and preview
 
-`check_docs.py` checks translation parity, local destinations, installation commands and example syntax. The separate test suite runs selected examples against the installed package using fixtures. No Facebook account is needed. Keep real cookies, keys, sessions and JIDs out of the guides. Open the [Vietnamese guide](http://127.0.0.1:8000/index.html) or [English guide](http://127.0.0.1:8000/en.html) once the server is running.
+`check_docs.py` checks translation parity, local destinations, installation commands and example syntax. The separate test suite uses Node.js to check language selection and runs selected examples against the installed Python package using fixtures. No Facebook account is needed. Keep real cookies, keys, sessions and JIDs out of the guides.
+
+The [home page](http://127.0.0.1:8000/) and `index.html` open in English on the first visit. The language switch saves the reader's choice for later visits. Share [vi.html](http://127.0.0.1:8000/vi.html) or [en.html](http://127.0.0.1:8000/en.html) to open a specific language.
+
+Try the [troubleshooting link](http://127.0.0.1:8000/en.html#errors-ping) at 390 px and on desktop. Switch languages twice. Once the page loads, the question should be expanded just below the header. When changing fonts, check the accents in “Khắc phục lỗi” and `E2EE sẵn sàng.` on the Vietnamese page.
 
 <a id="commands"></a>
 
@@ -67,7 +75,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory website/dist
 
 ## Bản dựng / Build output
 
-`website/dist/` → `index.html`, `en.html`, `style.css`, `script.js`, `og-cover.png`, `sitemap.xml`, `version.json`.
+`website/dist/` → `index.html`, `en.html`, `vi.html`, `style.css`, `script.js`, `og-cover.png`, `sitemap.xml`, `version.json`.
 
 - URL chuẩn / Canonical URL · [nqminkhuy.com/fbchat/](https://nqminkhuy.com/fbchat/)
 - [CI](../.github/workflows/quality-gate.yml) kiểm tra ví dụ bằng wheel vừa dựng và lưu `fbchat-v2-website` khi đẩy lên `main`. Việc triển khai lên máy chủ là bước riêng. Chỉ sửa mã nguồn, vì lần dựng tiếp theo sẽ ghi lại các tệp trong `dist/`.

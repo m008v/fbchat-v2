@@ -32,6 +32,51 @@ from check_docs import check_install_commands, check_links, check_page, check_pa
 
 
 class ValidationTests(unittest.TestCase):
+    def test_landing_page_and_explicit_language_links(self):
+        # Exercise the built bootstrap without a browser or real storage.
+        runner = """
+const { runInNewContext } = require('node:vm');
+const source = require('node:fs').readFileSync(0, 'utf8');
+const [pathname, lang, preference] = process.argv.slice(1);
+const location = {
+  pathname, search: '?src=docs', hash: '#errors-ping',
+  replace(url) { process.stdout.write(url); },
+};
+const localStorage = {
+  getItem(key) {
+    if (preference === 'blocked') throw new Error('Storage disabled');
+    return key === 'fbchat-docs-lang' ? preference || null : null;
+  },
+};
+const document = {documentElement: {lang, dataset: {}}};
+runInNewContext(source, {document, location, localStorage});
+"""
+        for name, lang in (("index.html", "en"), ("vi.html", "vi"), ("en.html", "en")):
+            doc = BeautifulSoup((OUTPUT / name).read_text("utf-8"), "html.parser")
+            self.assertEqual(required_tag(doc, "html")["lang"], lang)
+            script = required_tag(doc, "head script:not([src])").get_text()
+            paths = (
+                ("/fbchat/", "/fbchat/index.html")
+                if name == "index.html"
+                else ("/fbchat/" + name,)
+            )
+            for path in paths:
+                for saved in ("", "vi", "en", "unknown", "blocked"):
+                    with self.subTest(path=path, saved=saved):
+                        result = subprocess.run(
+                            ["node", "-e", runner, path, lang, saved],
+                            input=script,
+                            text=True,
+                            capture_output=True,
+                            check=True,
+                            timeout=5,
+                        )
+                        redirect = name == "index.html" and saved == "vi"
+                        self.assertEqual(
+                            result.stdout,
+                            "vi.html?src=docs#errors-ping" if redirect else "",
+                        )
+
     def test_broken_destinations(self):
         for html in (
             '<a href="#missing">help</a>',
@@ -59,7 +104,7 @@ class ValidationTests(unittest.TestCase):
             check_links(BeautifulSoup(history, "html.parser"), OUTPUT, info)
 
     def test_stale_loader_despite_current_badge(self):
-        page = BeautifulSoup((OUTPUT / "index.html").read_text("utf-8"), "html.parser")
+        page = BeautifulSoup((OUTPUT / "vi.html").read_text("utf-8"), "html.parser")
         pin = required_tag(page, ".package-loader__command strong")
         pin.string = "fbchat-v2==0.0.1"
         with self.assertRaisesRegex(ValueError, "Stale install command"):

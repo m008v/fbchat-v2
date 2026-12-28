@@ -9,7 +9,7 @@
   <meta name="robots" content="index,follow,max-image-preview:large">
   <meta name="theme-color" content="#f4efe3">
   <link rel="canonical" href="{{canonical}}">
-  <link rel="alternate" hreflang="vi" href="{{site}}">
+  <link rel="alternate" hreflang="vi" href="{{site}}vi.html">
   <link rel="alternate" hreflang="en" href="{{site}}en.html">
   <link rel="alternate" hreflang="x-default" href="{{site}}">
   <meta property="og:type" content="website">
@@ -28,12 +28,12 @@
     try {
       const theme = localStorage.getItem('fbchat-docs-theme');
       if (['light', 'dark', 'system'].includes(theme)) document.documentElement.dataset.theme = theme;
-      if (document.documentElement.lang === 'vi' && location.pathname.endsWith('/') &&
-          !location.hash && !location.search && localStorage.getItem('fbchat-docs-lang') === 'en') {
-        location.replace('en.html');
+      const landing = location.pathname.endsWith('/') || location.pathname.endsWith('/index.html');
+      if (landing && localStorage.getItem('fbchat-docs-lang') === 'vi') {
+        location.replace('vi.html' + location.search + location.hash);
       }
     } catch {
-      // Keep the default theme if storage is disabled.
+      // The static page already has the default language and theme.
     }
   </script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
