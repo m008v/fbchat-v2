@@ -1,0 +1,5 @@
+# Only needed to build and check the documentation.
+markdown-it-py==4.4.0
+beautifulsoup4==4.15.0
+# Required by the monitoring example in the wheel smoke test.
+opentelemetry-api==1.46.2

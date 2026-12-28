@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="{{lang}}" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}">
+  <meta name="author" content="m008v">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <meta name="theme-color" content="#f4efe3">
+  <link rel="canonical" href="{{canonical}}">
+  <link rel="alternate" hreflang="vi" href="{{site}}">
+  <link rel="alternate" hreflang="en" href="{{site}}en.html">
+  <link rel="alternate" hreflang="x-default" href="{{site}}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+  <meta property="og:locale" content="{{locale}}">
+  <meta property="og:url" content="{{canonical}}">
+  <meta property="og:image" content="{{site}}og-cover.png?v={{version}}">
+  <meta property="og:image:width" content="1731">
+  <meta property="og:image:height" content="909">
+  <meta property="og:image:alt" content="fbchat-v2 • Python • Messenger • E2EE">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="{{site}}og-cover.png?v={{version}}">
+  <link href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='13' fill='%23181715'/%3E%3Cpath d='M17 17h30v8H27v7h17v8H27v12H17z' fill='%23ff5a36'/%3E%3C/svg%3E" rel="icon">
+  <script>
+    try {
+      const theme = localStorage.getItem('fbchat-docs-theme');
+      if (['light', 'dark', 'system'].includes(theme)) document.documentElement.dataset.theme = theme;
+      if (document.documentElement.lang === 'vi' && location.pathname.endsWith('/') &&
+          !location.hash && !location.search && localStorage.getItem('fbchat-docs-lang') === 'en') {
+        location.replace('en.html');
+      }
+    } catch {
+      // Keep the default theme if storage is disabled.
+    }
+  </script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="style.css?v={{css_hash}}">
+  <script defer src="script.js?v={{js_hash}}"></script>
+</head>
+<body>
+  {{loader}}
+  <a class="skip-link" href="#main-content">{{skip}}</a>
+  <div aria-hidden="true" class="reading-progress"><span id="readingProgress"></span></div>
+  {{icons}}
+  <header class="header" id="header">
+    <button aria-controls="sidebar" aria-expanded="false" aria-label="{{menu}}" class="header__menu-btn" id="menuBtn" type="button">☰</button>
+    <a aria-label="fbchat-v2" class="header__logo" href="#overview">fbchat <span class="header__logo-mark">V{{major}}</span></a>
+    <div class="header__crumb">{{strapline}}</div>
+    <div class="header__actions">
+      <span class="status-pill"><span></span> <span class="version-patch">v{{version}}</span></span>
+      <a class="btn-mini" id="langToggle" href="{{alt_page}}" hreflang="{{alt_lang}}" aria-label="{{switch}}" title="{{switch}}"><span lang="{{alt_lang}}">{{toggle}}</span></a>
+      <button aria-label="{{theme}}" class="btn-mini" id="themeToggle" title="{{theme}}" type="button">◐</button>
+      <a class="btn-mini" href="{{pypi}}" rel="noopener" target="_blank">PyPI</a>
+      <a class="btn-mini btn-mini--accent" href="{{repo}}" rel="noopener" target="_blank">GitHub</a>
+    </div>
+  </header>
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+  <div class="layout">
+    <aside aria-label="{{toc}}" class="sidebar" id="sidebar">
+      <div class="search-bar">
+        <span aria-hidden="true" class="search-bar__icon">⌕</span>
+        <input aria-label="{{search}}" aria-controls="searchResults" autocomplete="off" class="search-bar__input" id="searchInput" placeholder="{{search}}…" type="search">
+        <kbd class="search-bar__kbd">Ctrl K</kbd>
+      </div>
+      <div aria-live="polite" class="search-results" hidden id="searchResults"></div>
+      <nav class="sidebar__nav">{{navigation}}</nav>
+      <div class="sidebar__footer">
+        <a href="{{source}}/{{readme}}" rel="noopener" target="_blank">README ↗</a>
+        <a href="{{source}}/docs/getting-started/quickstart.md" rel="noopener" target="_blank">{{markdown}} ↗</a>
+        <a href="{{source}}/CHANGELOG.md" rel="noopener" target="_blank">{{changes}} v{{version}} ↗</a>
+        <a href="{{repo}}/releases/tag/v{{version}}" rel="noopener" target="_blank">{{release}} ↗</a>
+      </div>
+    </aside>
+    <main class="main" id="main-content">
+      <article class="content">
+        {{contents}}
+      </article>
+      <footer class="footer">
+        <div><strong>fbchat-v2</strong><span>{{docs}} v{{version}} · Python {{python}}+</span></div>
+        <div><span>{{unofficial}}</span><span>© <span id="year">2026</span> m008v</span></div>
+      </footer>
+    </main>
+  </div>
+  <button aria-label="{{back}}" class="back-to-top" id="backToTop" type="button">↑</button>
+</body>
+</html>
