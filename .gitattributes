@@ -11,8 +11,7 @@ bridge-e2ee/meta/**        linguist-vendored
 build/**                   linguist-generated
 build/**                   binary
 
-# Tài liệu / website không tính vào ngôn ngữ chính.
-website/**                 linguist-documentation
+# Tài liệu không tính vào ngôn ngữ chính.
 docs/**                    linguist-documentation
 *.md                       linguist-documentation
 

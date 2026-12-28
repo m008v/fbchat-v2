@@ -36,15 +36,7 @@ venv.bak/
 .pydevproject
 .settings/
 .docs/
-# Keep the editable documentation in Git. Hosting files and local builds stay out.
-/website/*
-!/website/README.md
-!/website/requirements.txt
-!/website/*.py
-!/website/*.json
-!/website/assets/
-!/website/templates/
-!/website/content/
+/website/
 
 .vs/
 .pytest_cache/

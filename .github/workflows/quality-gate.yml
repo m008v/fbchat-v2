@@ -38,11 +38,11 @@ jobs:
       - name: Verify canonical package snapshot
         run: python scripts/sync_canonical_package.py --check
       - name: Compile Python sources
-        run: python -m compileall -q src tests scripts examples package_templates hatch_build.py website/*.py
+        run: python -m compileall -q src tests scripts examples package_templates hatch_build.py
       - name: Run Ruff
-        run: ruff check src tests scripts examples package_templates hatch_build.py website/*.py
+        run: ruff check src tests scripts examples package_templates hatch_build.py
       - name: Check Python formatting
-        run: black --check src tests scripts examples package_templates hatch_build.py website/*.py
+        run: black --check src tests scripts examples package_templates hatch_build.py
       - name: Type-check source and release tooling
         shell: bash
         run: |
@@ -130,24 +130,13 @@ jobs:
           .venv-sdist/bin/python -m pip install --disable-pip-version-check "$sdist_path"
           .venv-sdist/bin/python scripts/verify_distribution.py "$sdist_path"
 
-      - name: Check bilingual website and examples against the wheel
+      - name: Check optional wheel dependencies
         shell: bash
         run: |
           wheel_path="$(find dist -maxdepth 1 -type f -name '*.whl' -print -quit)"
-          .venv-wheel/bin/python -m pip install -r website/requirements.txt \
+          .venv-wheel/bin/python -m pip install --disable-pip-version-check \
             "${wheel_path}[encrypted-storage,redis-storage,webhook,socks]"
           .venv-wheel/bin/python -m pip check
-          node --check website/assets/script.js
-          .venv-wheel/bin/python -W error website/build_docs.py
-          .venv-wheel/bin/python -W error website/check_docs.py
-          .venv-wheel/bin/python -W error -m unittest discover -s website -p 'test_*.py' -v
-      - name: Save verified static website
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: fbchat-v2-website
-          path: website/dist/
-          if-no-files-found: error
 
   docker-smoke:
     name: Docker CLI and bridge smoke test
