@@ -43,6 +43,7 @@ Các module trong `_features` và `_messaging` nên dùng lại những thành p
 ```text
 src/fbchat_v2/_core/
 ├── __init__.py          # Version và module exports
+├── _graphql.py          # Gửi truy vấn và xử lý lỗi cho Theme và Messenger Notes
 ├── _http.py             # httpx Client/AsyncClient transport
 ├── _session.py          # Cookie -> dataFB
 ├── _storage.py          # SessionStorage implementations

@@ -729,6 +729,8 @@ An empty ID raises `ValueError`. Invalid JSON or a Facebook error becomes an err
 
 ## 🎨 Themes and Messenger Notes
 
+`listThemes` and `checkNote` retry at most twice for transient network failures and selected HTTP errors such as 502 and 504. Both return an error if Facebook reports a GraphQL error alongside partial data.
+
 ### Themes
 
 ```python
@@ -748,7 +750,9 @@ await _changeTheme.func(
 )
 ```
 
-`findTheme` matches by ID, exact name, and then keyword. `changeTheme` publishes required LS tasks; publication is not server confirmation.
+`listThemes` accepts an empty list. If Facebook omits `messenger_thread_themes` or sends the wrong type, the function returns `error=1`.
+
+`findTheme` matches by ID, exact name, and then keyword. `changeTheme` publishes the required LS tasks. Facebook can still reject the change after publication.
 
 ### Notes
 
@@ -771,7 +775,11 @@ replaced = await _createNotes.recreateNote(
 
 The `func` entry point supports `check`, `create`, `delete`, and `recreate`. Empty text or note IDs produce an error. The module sets a default lifetime of 24 hours for notes.
 
-`createNote` and `deleteNote` require the text and ID to be strings containing at least one non-whitespace character. `recreateNote` checks both values before deleting anything. If creation fails after a confirmed deletion, the error result or `TransportError` carries `deleted=True`. The server cannot roll back the deletion.
+`checkNote` returns `data["has_notes"]` only when Facebook supplies a boolean. If the field is missing or has the wrong type, handle `error=1` before deciding whether to create a note.
+
+`createNote` and `deleteNote` require the text and ID to be strings containing at least one non-whitespace character. The library never retries either operation automatically, even after a timeout.
+
+`recreateNote` checks both values before deleting anything and waits for Facebook to confirm deletion before creating the new note. If creation fails, the error result or `TransportError` carries `deleted=True`. The server cannot roll back the deletion.
 
 ---
 

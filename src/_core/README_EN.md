@@ -43,6 +43,7 @@ Modules in `_features` and `_messaging` should reuse these components rather tha
 ```text
 src/fbchat_v2/_core/
 ├── __init__.py          # Version and module exports
+├── _graphql.py          # GraphQL requests and errors for themes and Messenger Notes
 ├── _http.py             # httpx Client/AsyncClient transport
 ├── _session.py          # Cookie -> dataFB
 ├── _storage.py          # SessionStorage implementations

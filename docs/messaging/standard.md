@@ -271,6 +271,11 @@ removed = await _unsend.func("mid.$message", data_fb)
 
 ## Theme và Messenger Notes
 
+`listThemes()` và `checkNote()` thử lại tối đa hai lần khi gặp lỗi tạm thời như
+timeout, HTTP 502 hoặc 504. Nếu Facebook trả lỗi GraphQL kèm dữ liệu, cả hai
+hàm đều trả lỗi. Danh sách theme rỗng và `has_notes=False` là kết quả hợp lệ.
+Nếu thiếu danh sách hoặc `has_notes` không phải boolean, hãy xử lý `error=1`.
+
 ### Theme
 
 ```python
@@ -338,7 +343,8 @@ trước khi xóa. Mỗi giá trị phải là chuỗi có ít nhất một ký 
 `createNote()` và `deleteNote()` gọi riêng áp dụng cùng quy tắc cho `text` và
 `noteID`. Nội dung hợp lệ giữ nguyên khoảng trắng ở hai đầu.
 
-Hai bước xóa và tạo chạy riêng. Nếu đã xác nhận xóa mà bước tạo trả lỗi,
+Thư viện không tự gửi lại lệnh xóa hoặc tạo note. `recreateNote()` chỉ tạo
+note mới khi Facebook xác nhận đã xóa note cũ. Nếu bước tạo trả lỗi,
 kết quả có `error=1` và `deleted=True` ở cấp ngoài. Nếu bước tạo ném
 `TransportError`, kiểm tra `getattr(exc, "deleted", False)` trên ngoại lệ.
 Server không khôi phục note cũ. Hãy kiểm tra trạng thái trước khi gửi lại.

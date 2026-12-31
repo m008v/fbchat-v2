@@ -24,6 +24,7 @@ from _core._storage import (
 from _core._transport import AccountTransport
 from _core._traffic import SendRateLimit, TransportError
 from _features._thread import _all_thread_data
+from _messaging import _changeTheme, _createNotes
 from _messaging._listening_e2ee import _BridgeProcess
 from _messaging._send import api as SendAPI
 from _messaging._send_e2ee import api as E2EESendAPI
@@ -139,6 +140,43 @@ async def test_account_scope_pools_http_and_separates_cookies(monkeypatch):
         "http://127.0.0.1:3128",
     ]
     assert seen.count(COOKIE_A) == 3 and seen.count(COOKIE_B) == 2
+
+
+@pytest.mark.asyncio
+async def test_theme_and_note_queries_share_account_proxy_and_client(monkeypatch):
+    proxy = "http://127.0.0.1:3128"
+    queries = []
+
+    def handle(request):
+        if request.url.path == "/":
+            return home()
+        assert request.url.path == "/api/graphql/"
+        assert request.headers["cookie"] == COOKIE_A
+        query = parse_qs(request.content.decode())["fb_api_req_friendly_name"][0]
+        queries.append(query)
+        if query == _changeTheme.THEME_LIST_FRIENDLY_NAME:
+            return httpx.Response(200, json={"data": {"messenger_thread_themes": []}})
+        assert query == "MWInboxTrayNoteCreationDialogQuery"
+        viewer = {
+            "notes_management_info": {"has_notes": False},
+            "actor": {"msgr_user_rich_status": None},
+        }
+        return httpx.Response(200, json={"data": {"viewer": viewer}})
+
+    clients, settings = use_mock_http(monkeypatch, handle)
+    async with AccountTransport(proxy=proxy):
+        session = await dataGetHome(COOKIE_A)
+        assert (await _changeTheme.listThemes(session, proxy=proxy))["data"] == []
+        assert (await _createNotes.checkNote(session))["data"] == {"has_notes": False}
+        themes = await asyncio.to_thread(_changeTheme._listThemes_blocking, session)
+        note = await asyncio.to_thread(_createNotes._checkNote_blocking, session)
+        assert themes["data"] == []
+        assert note["data"] is None
+        with pytest.raises(ValueError, match="AccountTransport"):
+            await _changeTheme.listThemes(session, proxy="127.0.0.1:3129")
+    assert len(queries) == 4
+    assert len(clients) == 1 and clients[0].is_closed
+    assert settings[0]["proxy"].rstrip("/") == proxy
 
 
 @pytest.mark.asyncio

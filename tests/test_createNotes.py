@@ -5,9 +5,10 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
+from _core import _utils
 from _core._traffic import TransportError
 from _messaging import _createNotes as notes
-from _messaging._createNotes import _error_response, _normalize_privacy, _request_error
+from _messaging._createNotes import _normalize_privacy
 
 
 def test_normalize_privacy():
@@ -15,23 +16,6 @@ def test_normalize_privacy():
     assert _normalize_privacy("PUBLIC") == "FRIENDS"
     assert _normalize_privacy("FRIENDS") == "FRIENDS"
     assert _normalize_privacy(None) == "FRIENDS"
-
-
-def test_error_response():
-    data = {"errors": [{"message": "Invalid note"}]}
-    res = _error_response(data)
-    assert res["error"] == 1
-    assert res["messages"] == "Invalid note"
-
-
-def test_request_error():
-    res = _request_error("Timeout", Exception("fail"), "Friendly", 123)
-    assert len(res["errors"]) == 1
-    err = res["errors"][0]
-    assert err["message"] == "Timeout"
-    assert err["friendly_name"] == "Friendly"
-    assert err["doc_id"] == "123"
-    assert err["exception"] == "fail"
 
 
 def test_recreate_note_blocking_uses_only_blocking_operations(monkeypatch):
@@ -83,11 +67,8 @@ def test_recreate_note_blocking_stops_when_delete_fails(monkeypatch):
 async def test_recreate_note_rejects_invalid_input_before_io(
     monkeypatch, mock_dataFB, blocking, old_id, text
 ):
-    send = (Mock if blocking else AsyncMock)(
-        side_effect=AssertionError("Đầu vào không hợp lệ vẫn gửi yêu cầu.")
-    )
-    monkeypatch.setattr(
-        notes, "send_request" if blocking else "send_request_async", send
+    send = _mock_note_requests(
+        monkeypatch, blocking, AssertionError("Đầu vào không hợp lệ vẫn gửi yêu cầu.")
     )
 
     if blocking:
@@ -114,10 +95,71 @@ def _mock_note_requests(monkeypatch, blocking, *responses):
             )
         replies.append(response)
     send = (Mock if blocking else AsyncMock)(side_effect=replies)
-    monkeypatch.setattr(
-        notes, "send_request" if blocking else "send_request_async", send
-    )
+    monkeypatch.setattr(_utils, "post_blocking" if blocking else "post_async", send)
     return send
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_notes", [False, True])
+async def test_check_note_preserves_explicit_boolean(
+    monkeypatch, mock_dataFB, has_notes
+):
+    info = {"has_notes": has_notes}
+    reply = {"data": {"viewer": {"notes_management_info": info}}}
+    _mock_note_requests(monkeypatch, False, reply)
+
+    result = await notes.func(mock_dataFB, action="check")
+
+    assert result["success"] == 1
+    assert result["data"]["has_notes"] is has_notes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {},
+        {"error": 1},
+        {"data": {"viewer": {"notes_management_info": {}}}},
+        {"data": {"viewer": {"notes_management_info": {"has_notes": None}}}},
+        {"data": {"viewer": {"notes_management_info": {"has_notes": 0}}}},
+        {"data": {"viewer": {"notes_management_info": {"has_notes": "false"}}}},
+        {
+            "error": 1,
+            "data": {"viewer": {"notes_management_info": {"has_notes": False}}},
+        },
+    ],
+)
+async def test_check_note_rejects_unconfirmed_status(monkeypatch, mock_dataFB, reply):
+    _mock_note_requests(monkeypatch, False, reply)
+
+    result = await notes.checkNote(mock_dataFB)
+
+    assert result["error"] == 1
+    assert result["messages"]
+    assert "success" not in result
+
+
+@pytest.mark.parametrize("status", [None, {"id": "current"}])
+def test_blocking_check_note_preserves_explicit_status(
+    monkeypatch, mock_dataFB, status
+):
+    actor = {"msgr_user_rich_status": status}
+    _mock_note_requests(monkeypatch, True, {"data": {"viewer": {"actor": actor}}})
+
+    result = notes._checkNote_blocking(mock_dataFB)
+
+    assert result["success"] == 1
+    assert result["data"] == status
+
+
+def test_blocking_check_note_rejects_missing_status(monkeypatch, mock_dataFB):
+    _mock_note_requests(monkeypatch, True, {"data": {"viewer": {"actor": {}}}})
+
+    result = notes._checkNote_blocking(mock_dataFB)
+
+    assert result["error"] == 1
+    assert result["messages"]
 
 
 @pytest.mark.asyncio
@@ -162,14 +204,29 @@ async def test_standalone_note_mutation_rejects_invalid_input_before_io(
     [
         None,
         [],
+        {"error": 1, "data": {"xfb_rich_status_delete": {"id": "old-note"}}},
         {"data": {"xfb_rich_status_delete": [None]}},
         {"data": {"xfb_rich_status_delete": {"id": "old", "error": "FAILED"}}},
+        {"data": {"xfb_rich_status_delete": {"message": "permission denied"}}},
+        {"data": {"xfb_rich_status_delete": {"errorDescription": "denied"}}},
+        {"data": {"xfb_rich_status_delete": {"user_errors": [{"message": "denied"}]}}},
+        {"data": {"xfb_rich_status_delete": {"id": "old", "errors": ["denied"]}}},
+        {
+            "data": {
+                "xfb_rich_status_delete": {"success": True, "user_errors": ["denied"]}
+            }
+        },
+        {"data": {"xfb_rich_status_delete": {"status": {"message": "denied"}}}},
+        {"data": {"xfb_rich_status_delete": {"status": "DENIED"}}},
+        {"data": {"xfb_rich_status_delete": {"status": "CREATED"}}},
     ],
 )
 async def test_recreate_note_stops_on_unconfirmed_deletion(
     monkeypatch, mock_dataFB, blocking, reply
 ):
-    send = _mock_note_requests(monkeypatch, blocking, reply)
+    send = _mock_note_requests(
+        monkeypatch, blocking, reply, AssertionError("Tạo note khi chưa xác nhận xoá.")
+    )
 
     if blocking:
         result = notes.re_createNote_blocking(mock_dataFB, "old-note", "Nội dung mới")
@@ -182,15 +239,56 @@ async def test_recreate_note_stops_on_unconfirmed_deletion(
 
 
 @pytest.mark.asyncio
+async def test_recreate_note_ignores_deep_unrelated_fields(monkeypatch, mock_dataFB):
+    node = {"id": "old"}
+    for _ in range(550):
+        node = {"extra": node}
+    post = AsyncMock(return_value={"data": {"xfb_rich_status_delete": node}})
+    monkeypatch.setattr(notes, "post_graphql", post)
+    result = await notes.recreateNote(mock_dataFB, "old", "Nội dung mới")
+    post.assert_awaited_once()
+    assert result["error"] == 1
+    assert "deleted" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "confirmation", [True, {"success": True}, {"status": "DELETED"}, {"id": 42}]
+)
+async def test_recreate_note_accepts_explicit_confirmation(
+    monkeypatch, mock_dataFB, confirmation
+):
+    send = _mock_note_requests(
+        monkeypatch,
+        False,
+        {"data": {"xfb_rich_status_delete": confirmation}},
+        {"data": {"xfb_rich_status_create": {"status": {"id": "new"}}}},
+    )
+    result = await notes.recreateNote(mock_dataFB, "42", "Nội dung mới")
+    assert result["success"] == 1
+    assert send.await_count == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("blocking", [False, True], ids=["async", "blocking"])
 @pytest.mark.parametrize(
     "failure",
     [
         {"errors": [{"message": "Tạo bị từ chối.", "code": 42}]},
+        {"error": 1, "data": {"xfb_rich_status_create": {"status": {"id": "new"}}}},
         {"data": None},
         None,
         [],
         {"data": {"xfb_rich_status_create": {"status": [None]}}},
+        {"data": {"xfb_rich_status_create": {"status": "DELETED"}}},
+        {
+            "data": {
+                "xfb_rich_status_create": {
+                    "status": {"id": "new", "errors": ["denied"]}
+                }
+            }
+        },
+        {"data": {"xfb_rich_status_create": {"status": {"message": "denied"}}}},
         {
             "data": {
                 "xfb_rich_status_create": {"status": {"id": "new"}, "success": False}
@@ -231,7 +329,7 @@ async def test_recreate_note_reports_deletion_and_preserves_create_error(
     assert created["description" if blocking else "text"] == text
     assert result["error"] == 1
     assert result["deleted"] is True
-    if not isinstance(failure, dict):
+    if not isinstance(failure, dict) or "error" in failure:
         assert result["messages"]
     elif "errors" in failure:
         assert result["messages"] == failure["errors"][0]["message"]
@@ -297,7 +395,7 @@ async def test_create_note_rejects_missing_mutation_node(
     monkeypatch, mock_dataFB, response
 ):
     post = AsyncMock(return_value=response)
-    monkeypatch.setattr(notes, "_post_graphql_async", post)
+    monkeypatch.setattr(notes, "post_graphql", post)
 
     result = await notes.createNote(mock_dataFB, "Nội dung note")
 
@@ -323,7 +421,7 @@ async def test_delete_note_rejects_missing_mutation_node(
     monkeypatch, mock_dataFB, response
 ):
     post = AsyncMock(return_value=response)
-    monkeypatch.setattr(notes, "_post_graphql_async", post)
+    monkeypatch.setattr(notes, "post_graphql", post)
 
     result = await notes.deleteNote(mock_dataFB, "note-id")
 
@@ -357,7 +455,7 @@ async def test_delete_note_rejects_missing_mutation_node(
 async def test_note_mutations_prioritize_graphql_errors(
     monkeypatch, mock_dataFB, operation, response
 ):
-    monkeypatch.setattr(notes, "_post_graphql_async", AsyncMock(return_value=response))
+    monkeypatch.setattr(notes, "post_graphql", AsyncMock(return_value=response))
 
     if operation == "create":
         result = await notes.createNote(mock_dataFB, "Nội dung note")
@@ -380,7 +478,7 @@ async def test_note_mutations_preserve_success_shape_and_use_unique_ids(
             {"data": {"xfb_rich_status_delete": {"id": "old-note"}}},
         ]
     )
-    monkeypatch.setattr(notes, "_post_graphql_async", post)
+    monkeypatch.setattr(notes, "post_graphql", post)
 
     text = "  Nội dung note\n"
     created = await notes.createNote(mock_dataFB, text)
@@ -410,8 +508,9 @@ async def test_note_mutations_preserve_success_shape_and_use_unique_ids(
 async def test_create_note_transport_does_not_retry_ambiguous_timeout(
     monkeypatch, mock_dataFB
 ):
-    transport = AsyncMock(side_effect=httpx.ReadTimeout("request timed out"))
-    monkeypatch.setattr(notes, "send_request_async", transport)
+    transport = _mock_note_requests(
+        monkeypatch, False, httpx.ReadTimeout("request timed out")
+    )
 
     result = await notes.createNote(mock_dataFB, "Nội dung note")
 
@@ -427,7 +526,7 @@ def test_blocking_note_mutations_disable_retry(monkeypatch, mock_dataFB):
     generated_ids = iter(["create-mutation", "create-session", "delete-mutation"])
     monkeypatch.setattr(notes, "generate_client_id", lambda: next(generated_ids))
     post = Mock(side_effect=[create_response, delete_response])
-    monkeypatch.setattr(notes, "_post_graphql", post)
+    monkeypatch.setattr(notes, "post_graphql_blocking", post)
 
     text = "  Nội dung note\n"
     notes._createNote_blocking(mock_dataFB, text)

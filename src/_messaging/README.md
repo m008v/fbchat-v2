@@ -818,6 +818,8 @@ ID tin nhắn rỗng gây `ValueError`. Nếu response không phải JSON hợp 
 
 ## 🎨 Theme và Messenger Notes
 
+`listThemes` và `checkNote` thử lại tối đa hai lần khi gặp lỗi mạng tạm thời hoặc một số lỗi HTTP như 502 và 504. Nếu Facebook báo lỗi GraphQL kèm dữ liệu, cả hai hàm đều trả lỗi.
+
 ### Theme
 
 ```python
@@ -845,6 +847,8 @@ await _changeTheme.func(
 )
 ```
 
+`listThemes` chấp nhận danh sách rỗng. Nếu Facebook bỏ hẳn trường `messenger_thread_themes` hoặc trả sai kiểu, hàm trả `error=1`.
+
 `findTheme` tìm theo ID, tên chính xác, rồi từ khóa. `changeTheme` publish các LS task cần thiết để đổi theme. Publish thành công không bảo đảm server đã áp dụng thay đổi.
 
 ### Notes
@@ -868,7 +872,11 @@ replaced = await _createNotes.recreateNote(
 
 Hàm `func` hỗ trợ `check`, `create`, `delete`, `recreate`. Văn bản hoặc ID note rỗng trả lỗi. Module đặt thời hạn mặc định cho note là 24 giờ.
 
-`createNote` và `deleteNote` yêu cầu nội dung và ID là chuỗi có ít nhất một ký tự khác khoảng trắng. `recreateNote` kiểm tra cả hai trước khi xóa. Nếu đã xóa mà bước tạo báo lỗi, kết quả lỗi hoặc ngoại lệ `TransportError` mang cờ `deleted=True`. Server không khôi phục note cũ.
+`checkNote` chỉ trả `data["has_notes"]` khi Facebook gửi giá trị boolean. Nếu thiếu trường này hoặc giá trị sai kiểu, hãy xử lý `error=1` trước khi quyết định tạo note.
+
+`createNote` và `deleteNote` yêu cầu nội dung và ID là chuỗi có ít nhất một ký tự khác khoảng trắng. Thư viện không tự gửi lại hai lệnh này, kể cả khi hết thời gian chờ.
+
+`recreateNote` kiểm tra cả hai giá trị trước khi xóa và chỉ tạo note mới khi Facebook xác nhận đã xóa note cũ. Nếu bước tạo báo lỗi, kết quả lỗi hoặc ngoại lệ `TransportError` mang cờ `deleted=True`. Server không khôi phục note cũ.
 
 ---
 

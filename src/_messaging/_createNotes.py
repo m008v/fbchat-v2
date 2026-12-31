@@ -19,21 +19,20 @@ Author: @m008v (MinhHuyDev)
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Literal
 
-import httpx
-
-from _core._traffic import TransportError
-from _core._utils import (
-    formAll,
-    mainRequests,
-    generate_client_id,
-    send_request,
-    send_request_async,
+from _core._graphql import (
+    GRAPHQL_RETRIES,
+    GRAPHQL_TIMEOUT as GRAPHQL_TIMEOUT,
+    graphql_error,
+    invalid_response,
+    post_graphql,
+    post_graphql_blocking,
 )
+from _core._traffic import TransportError
+from _core._utils import generate_client_id
 
 # =====================================================================
 # Messenger Notes (the temporary status-like notes shown in Messenger)
@@ -44,9 +43,13 @@ PRIVACY_ALIASES = {
     "EVERYONE": "FRIENDS",  # Messenger Notes hiện trả/nhận visibility FRIENDS
     "PUBLIC": "FRIENDS",
 }
-GRAPHQL_TIMEOUT = 45
-GRAPHQL_RETRIES = 2
 GRAPHQL_MUTATION_RETRIES = 0
+_CHECK_NOTE = ("MWInboxTrayNoteCreationDialogQuery", 30899655739648624)
+_CREATE_NOTE = (
+    "MWInboxTrayNoteCreationDialogCreationStepContentMutation",
+    24060573783603122,
+)
+_DELETE_NOTE = ("useMWInboxTrayDeleteNoteMutation", 9532619970198958)
 
 
 def _normalize_privacy(privacy: str | None) -> str:
@@ -63,81 +66,18 @@ def _validate_note_field(field: str, value: object) -> dict[str, Any] | None:
     return None
 
 
-def _error_response(resData: dict[str, Any]) -> dict[str, Any]:
-    errors = resData.get("errors")
-    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
-        error = errors[0]
-    elif isinstance(errors, dict):
-        error = errors
-    else:
-        error = {}
-    return {
-        "error": 1,
-        "messages": error.get("message") or "Facebook trả về lỗi GraphQL không hợp lệ.",
-        "details": error,
-    }
-
-
-def _request_error(
-    message: str,
-    exc: Exception | None = None,
-    friendly_name: str | None = None,
-    doc_id: int | str | None = None,
-) -> dict[str, Any]:
-    error = {
-        "message": message,
-        "friendly_name": friendly_name,
-        "doc_id": str(doc_id) if doc_id is not None else None,
-    }
-    if exc is not None:
-        error["exception"] = str(exc)
-    return {"errors": [error]}
-
-
-def _build_graphql_request(
-    dataFB: dict[str, Any], friendly_name: str, doc_id: int, variables: dict[str, Any]
-) -> dict[str, Any]:
-    """Chuẩn bị request args cho GraphQL call."""
-    dataForm = formAll(dataFB, friendly_name, doc_id)
-    dataForm["variables"] = json.dumps(variables)
-    request_args = mainRequests(
-        "https://www.facebook.com/api/graphql/",
-        dataForm,
-        dataFB["cookieFacebook"],
-    )
-    request_args["timeout"] = GRAPHQL_TIMEOUT
-    return request_args
-
-
-def _parse_graphql_text(text: str) -> dict[str, Any]:
-    if text.startswith("for (;;);"):
-        text = text.split("for (;;);", 1)[1]
-    try:
-        response = json.loads(text)
-    except ValueError:
-        return {"errors": [{"message": "Invalid JSON response", "raw": text[:300]}]}
-    if not isinstance(response, dict):
-        return _request_error("Phản hồi GraphQL phải là một đối tượng JSON.")
-    return response
-
-
-def _missing_mutation_response(
-    message: str, response: dict[str, Any]
-) -> dict[str, Any]:
-    return {"error": 1, "messages": message, "raw": response}
-
-
 def _parse_create_response(
     response: dict[str, Any], success_message: str, *, return_full_data: bool
 ) -> dict[str, Any]:
-    if response.get("errors"):
-        return _error_response(response)
+    failure = graphql_error(response)
+    if failure is not None:
+        return failure
 
     data = response.get("data")
     node = data.get("xfb_rich_status_create") if isinstance(data, dict) else None
     status = node.get("status") if isinstance(node, dict) else None
-    if status is None or not _is_nonempty_mutation_node(node):
-        return _missing_mutation_response(
+    if status is None or not _confirmed_mutation(node, "created"):
+        return invalid_response(
             "Facebook không trả về trạng thái tạo note hợp lệ.", response
         )
     return {
@@ -150,13 +90,14 @@ def _parse_create_response(
 def _parse_delete_response(
     response: dict[str, Any], success_message: str, *, return_full_data: bool
 ) -> dict[str, Any]:
-    if response.get("errors"):
-        return _error_response(response)
+    failure = graphql_error(response)
+    if failure is not None:
+        return failure
 
     data = response.get("data")
     node = data.get("xfb_rich_status_delete") if isinstance(data, dict) else None
-    if isinstance(node, list) or not _is_nonempty_mutation_node(node):
-        return _missing_mutation_response(
+    if not _confirmed_mutation(node, "deleted"):
+        return invalid_response(
             "Facebook không trả về trạng thái xoá note hợp lệ.", response
         )
     return {
@@ -166,153 +107,95 @@ def _parse_delete_response(
     }
 
 
-def _is_nonempty_mutation_node(value: Any) -> bool:
-    if value is None or value is False:
-        return False
-    if isinstance(value, dict):
-        if not value:
-            return False
-        for field in ("success", "status"):
-            if field in value and (
-                isinstance(value[field], list)
-                or not _is_nonempty_mutation_node(value[field])
-            ):
-                return False
-        for field in ("error", "error_message"):
-            error = value.get(field)
-            if isinstance(error, str):
-                error = error.strip().casefold() not in {"", "0", "false"}
-            if error:
-                return False
-        if "success" in value or "status" in value:
-            return True
-        return any(
-            field not in {"__typename", "client_mutation_id", "error", "error_message"}
-            and _is_nonempty_mutation_node(field_value)
-            for field, field_value in value.items()
-        )
+def _positive_status(value: object, expected: str | None = None) -> bool:
     if isinstance(value, str):
-        return value.strip().casefold() not in {
-            "",
-            "0",
-            "error",
-            "failed",
-            "failure",
-            "false",
+        status = value.strip().casefold()
+        return status == expected or status in {"1", "true", "ok", "success"}
+    return value is True or (type(value) is int and value == 1)
+
+
+def _mutation_failed(node: dict[str, Any]) -> bool:
+    if "success" in node and not _positive_status(node["success"]):
+        return True
+    for field in (
+        "error",
+        "errors",
+        "user_errors",
+        "error_message",
+        "errorDescription",
+    ):
+        error = node.get(field)
+        if isinstance(error, str):
+            error = error.strip().casefold() not in {"", "0", "false"}
+        if error:
+            return True
+    return False
+
+
+def _confirmed_mutation(value: object, expected: Literal["created", "deleted"]) -> bool:
+    # Only the payload and its status can confirm a write. Arbitrary nested
+    # fields (especially error messages) are not evidence of success.
+    if isinstance(value, dict) and "status" in value:
+        if _mutation_failed(value):
+            return False
+        value = value["status"]
+    if not isinstance(value, dict):
+        return _positive_status(value, expected)
+    if "status" in value or _mutation_failed(value):
+        return False
+    if "success" in value:
+        return True
+    identifier = value.get("id")
+    if isinstance(identifier, str):
+        return identifier.strip() not in {"", "0"}
+    return type(identifier) is int and identifier > 0
+
+
+def _create_variables(
+    data_fb: dict[str, Any],
+    text: str,
+    privacy: str,
+    *,
+    text_field: Literal["text", "description"],
+) -> dict[str, Any]:
+    # The legacy blocking call uses "description", the async API uses "text".
+    return {
+        "input": {
+            "client_mutation_id": generate_client_id(),
+            "actor_id": str(data_fb["FacebookID"]),
+            text_field: text,
+            "duration": 86400,
+            "note_type": "TEXT_NOTE",
+            "privacy": _normalize_privacy(privacy),
+            "session_id": generate_client_id(),
         }
-    if isinstance(value, (list, tuple, set)):
-        return bool(value)
-    return value != 0
+    }
 
 
-def _post_graphql(
-    dataFB: dict[str, Any],
-    friendly_name: str,
-    doc_id: int,
-    variables: dict[str, Any],
-    timeout: int = GRAPHQL_TIMEOUT,
-    retries: int = GRAPHQL_RETRIES,
-) -> dict[str, Any]:
-    """Gửi 1 GraphQL request và trả về JSON đã parse."""
-    request_args = _build_graphql_request(dataFB, friendly_name, doc_id, variables)
-    request_args["timeout"] = timeout
-
-    last_error: httpx.HTTPError | None = None
-    for attempt in range(retries + 1):
-        try:
-            response = send_request(request_args)
-            response.raise_for_status()
-            return _parse_graphql_text(response.text)
-        except httpx.TimeoutException as e:
-            last_error = e
-            if attempt < retries:
-                continue
-            return _request_error(
-                f"Facebook GraphQL request timed out after {timeout} seconds.",
-                e,
-                friendly_name,
-                doc_id,
-            )
-        except httpx.HTTPError as e:
-            last_error = e
-            if attempt < retries:
-                continue
-            return _request_error(
-                "Facebook GraphQL request failed.", e, friendly_name, doc_id
-            )
-
-    return _request_error(
-        "Facebook GraphQL request failed after retry.",
-        last_error,
-        friendly_name,
-        doc_id,
-    )
+def _delete_variables(data_fb: dict[str, Any], note_id: str) -> dict[str, Any]:
+    return {
+        "input": {
+            "client_mutation_id": generate_client_id(),
+            "actor_id": str(data_fb["FacebookID"]),
+            "rich_status_id": note_id,
+        }
+    }
 
 
-async def _post_graphql_async(
-    dataFB: dict[str, Any],
-    friendly_name: str,
-    doc_id: int,
-    variables: dict[str, Any],
-    timeout: int = GRAPHQL_TIMEOUT,
-    retries: int = GRAPHQL_RETRIES,
-) -> dict[str, Any]:
-    """Async version của _post_graphql."""
-    request_args = _build_graphql_request(dataFB, friendly_name, doc_id, variables)
-    request_args["timeout"] = timeout
-
-    last_error: httpx.HTTPError | None = None
-    for attempt in range(retries + 1):
-        try:
-            response = await send_request_async(request_args)
-            response.raise_for_status()
-            return _parse_graphql_text(response.text)
-        except httpx.TimeoutException as e:
-            last_error = e
-            if attempt < retries:
-                continue
-            return _request_error(
-                f"Facebook GraphQL request timed out after {timeout} seconds.",
-                e,
-                friendly_name,
-                doc_id,
-            )
-        except httpx.HTTPError as e:
-            last_error = e
-            if attempt < retries:
-                continue
-            return _request_error(
-                "Facebook GraphQL request failed.", e, friendly_name, doc_id
-            )
-
-    return _request_error(
-        "Facebook GraphQL request failed after retry.",
-        last_error,
-        friendly_name,
-        doc_id,
-    )
-
-
-# ---------------------------------------------------------------------
-# CHECK
-# ---------------------------------------------------------------------
 def _checkNote_blocking(dataFB: dict[str, Any]) -> dict[str, Any]:
     """Kiểm tra note hiện tại của tài khoản đang đăng nhập."""
-    variables = {"scale": 2}
-    resData = _post_graphql(
-        dataFB,
-        "MWInboxTrayNoteCreationDialogQuery",
-        30899655739648624,
-        variables,
+    response = post_graphql_blocking(
+        dataFB, *_CHECK_NOTE, {"scale": 2}, retries=GRAPHQL_RETRIES
     )
-
-    if resData.get("errors"):
-        return _error_response(resData)
-
+    failure = graphql_error(response)
+    if failure is not None:
+        return failure
     try:
-        currentNote = resData["data"]["viewer"]["actor"]["msgr_user_rich_status"]
+        currentNote = response["data"]["viewer"]["actor"]["msgr_user_rich_status"]
     except (KeyError, TypeError):
-        currentNote = None
+        return {"error": 1, "messages": "Facebook không trả về trạng thái note."}
+    if currentNote is not None and not isinstance(currentNote, dict):
+        return {"error": 1, "messages": "Trạng thái note không hợp lệ."}
 
     return {
         "success": 1,
@@ -332,22 +215,10 @@ def _createNote_blocking(
     if invalid is not None:
         return invalid
 
-    variables = {
-        "input": {
-            "client_mutation_id": generate_client_id(),
-            "actor_id": str(dataFB["FacebookID"]),
-            "description": text,
-            "duration": 86400,  # 24 giờ
-            "note_type": "TEXT_NOTE",
-            "privacy": _normalize_privacy(privacy),
-            "session_id": generate_client_id(),
-        }
-    }
-    resData = _post_graphql(
+    resData = post_graphql_blocking(
         dataFB,
-        "MWInboxTrayNoteCreationDialogCreationStepContentMutation",
-        24060573783603122,
-        variables,
+        *_CREATE_NOTE,
+        _create_variables(dataFB, text, privacy, text_field="description"),
         retries=GRAPHQL_MUTATION_RETRIES,
     )
     return _parse_create_response(
@@ -367,18 +238,10 @@ def _deleteNote_blocking(
     if invalid is not None:
         return invalid
 
-    variables = {
-        "input": {
-            "client_mutation_id": generate_client_id(),
-            "actor_id": str(dataFB["FacebookID"]),
-            "rich_status_id": noteID,
-        }
-    }
-    resData = _post_graphql(
+    resData = post_graphql_blocking(
         dataFB,
-        "useMWInboxTrayDeleteNoteMutation",
-        9532619970198958,
-        variables,
+        *_DELETE_NOTE,
+        _delete_variables(dataFB, noteID),
         retries=GRAPHQL_MUTATION_RETRIES,
     )
     return _parse_delete_response(
@@ -447,21 +310,21 @@ def re_createNote_blocking(
 
 
 async def checkNote(dataFB: dict[str, Any]) -> dict[str, Any]:
-    variables = {"scale": 2}
-    resData = await _post_graphql_async(
-        dataFB,
-        "MWInboxTrayNoteCreationDialogQuery",
-        30899655739648624,
-        variables,
+    response = await post_graphql(
+        dataFB, *_CHECK_NOTE, {"scale": 2}, retries=GRAPHQL_RETRIES
     )
-
-    if resData.get("errors"):
-        return _error_response(resData)
-
+    failure = graphql_error(response)
+    if failure is not None:
+        return failure
     try:
-        has_note = resData["data"]["viewer"]["notes_management_info"]["has_notes"]
+        has_note = response["data"]["viewer"]["notes_management_info"]["has_notes"]
     except (KeyError, TypeError):
-        has_note = False
+        has_note = None
+    if not isinstance(has_note, bool):
+        return {
+            "error": 1,
+            "messages": "Facebook không xác nhận tài khoản có note hay không.",
+        }
 
     return {
         "success": 1,
@@ -477,22 +340,10 @@ async def createNote(
     if invalid is not None:
         return invalid
 
-    variables = {
-        "input": {
-            "client_mutation_id": generate_client_id(),
-            "actor_id": str(dataFB["FacebookID"]),
-            "text": text,
-            "duration": 86400,
-            "note_type": "TEXT_NOTE",
-            "privacy": _normalize_privacy(privacy),
-            "session_id": generate_client_id(),
-        }
-    }
-    resData = await _post_graphql_async(
+    resData = await post_graphql(
         dataFB,
-        "MWInboxTrayNoteCreationDialogCreationStepContentMutation",
-        24060573783603122,
-        variables,
+        *_CREATE_NOTE,
+        _create_variables(dataFB, text, privacy, text_field="text"),
         retries=GRAPHQL_MUTATION_RETRIES,
     )
     return _parse_create_response(
@@ -505,18 +356,10 @@ async def deleteNote(dataFB: dict[str, Any], noteID: str) -> dict[str, Any]:
     if invalid is not None:
         return invalid
 
-    variables = {
-        "input": {
-            "client_mutation_id": generate_client_id(),
-            "actor_id": str(dataFB["FacebookID"]),
-            "rich_status_id": noteID,
-        }
-    }
-    resData = await _post_graphql_async(
+    resData = await post_graphql(
         dataFB,
-        "useMWInboxTrayDeleteNoteMutation",
-        9532619970198958,
-        variables,
+        *_DELETE_NOTE,
+        _delete_variables(dataFB, noteID),
         retries=GRAPHQL_MUTATION_RETRIES,
     )
     return _parse_delete_response(
@@ -575,11 +418,11 @@ async def func(
      from _core._session import dataGetHome
      from _messaging import _createNotes
 
-     dataFB = dataGetHome("<cookie Facebook>")
-     _createNotes.checkNote(dataFB)
-     _createNotes.createNote(dataFB, "Hello world", privacy="FRIENDS")
-     _createNotes.deleteNote(dataFB, "<note_id>")
-     _createNotes.recreateNote(dataFB, "<old_note_id>", "New note text")
+     dataFB = await dataGetHome("<cookie Facebook>")
+     await _createNotes.checkNote(dataFB)
+     await _createNotes.createNote(dataFB, "Hello world", privacy="FRIENDS")
+     await _createNotes.deleteNote(dataFB, "<note_id>")
+     await _createNotes.recreateNote(dataFB, "<old_note_id>", "New note text")
 
 * Kết quả trả về:
      - { "success": 1, "messages": "...", "data": {...} } khi thành công

@@ -11,6 +11,15 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ### Fixed
 
+- `listThemes()` và `checkNote()` trả lỗi nếu Facebook báo lỗi kèm dữ liệu
+  hoặc thiếu trường bắt buộc. Danh sách theme rỗng và `has_notes=False`
+  vẫn là kết quả hợp lệ.
+- `recreateNote()` chỉ tạo note mới khi Facebook xác nhận đã xóa note cũ.
+  Các truy vấn đọc chỉ thử lại khi gặp lỗi tạm thời. Thư viện không tự
+  gửi lại yêu cầu tạo hay xóa note.
+- Lỗi GraphQL của Theme và Notes không còn kèm nội dung trang HTML hay
+  chuỗi ngoại lệ HTTPX. Thư viện che các trường phiên như `cookieFacebook`
+  và `fb_dtsg` trong dữ liệu chẩn đoán.
 - `AccountTransport` giới hạn `retry_after` ở 30 giây khi làm mới token để
   tránh báo thời gian chờ dài hơn do sai số làm tròn.
 
