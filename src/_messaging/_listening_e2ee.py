@@ -632,12 +632,129 @@ class listeningE2EEEvent:
             bridge.close()
 
     # ------------------------------------------------------------------
-    def _poll_loop(self, bridge: _BridgeProcess | None = None) -> None:
-        """Event dispatch loop — chỉ lắng nghe và dispatch events.
+    def _apply_bridge_state(
+        self, state: dict[str, Any], *, generation_recovering: bool
+    ) -> bool:
+        """Áp dụng trạng thái nội bộ và trả về cờ chờ handshake của bridge."""
+        marker = state.get("generationRecovering")
+        if isinstance(marker, bool):
+            generation_recovering = marker
+        elif generation_recovering:
+            # Probe cũ không thể xác nhận handshake của generation mới.
+            return True
 
-        Watchdog thread xử lý respawn độc lập, poll loop không cần
-        quan tâm đến reconnect logic nữa.
-        """
+        if not self._set_ready_flags(
+            regular=_ready_flag(state.get("connected")),
+            e2ee=_ready_flag(state.get("e2eeConnected")),
+        ):
+            return generation_recovering
+        if self._connected.is_set() and (
+            not self.enable_e2ee or self._e2ee_connected.is_set()
+        ):
+            if self.connection_state != "connected":
+                self._update_connection_state("connected")
+            return False
+
+        reason = state.get("reason")
+        if reason == "auth_required":
+            status = "auth_required"
+        elif reason in {"configuration", "protocol", "unknown"}:
+            status = "fatal"
+        else:
+            status = "reconnecting"
+            reason = "network"
+        attempt = state.get("attempt")
+        next_retry = state.get("nextRetryIn")
+        self._update_connection_state(
+            status,
+            reason=reason,
+            attempt=attempt if type(attempt) is int and attempt >= 0 else 0,
+            next_retry_in=(
+                float(next_retry)
+                if isinstance(next_retry, (int, float))
+                and not isinstance(next_retry, bool)
+                and next_retry >= 0
+                else 0.0
+            ),
+        )
+        return generation_recovering
+
+    def _handle_bridge_fatal(self, evt: dict[str, Any]) -> None:
+        self._set_ready_flags(regular=False, e2ee=False)
+        reason = _safe_fatal_reason(evt.get("reason"))
+        self._update_connection_state(
+            "auth_required" if reason == "auth_required" else "fatal",
+            reason=reason,
+        )
+        if self._stop.is_set():
+            return
+        detail = (
+            _redact_bridge_text(evt.get("error"))
+            if self.debug_errors
+            else "details hidden"
+        )
+        _safe_print(f"[{datetime.datetime.now()}] bridge_fatal: {detail}")
+        if reason == "auth_required":
+            raise BridgeError("bridge authentication is required")
+        if reason == "device_state_lost":
+            raise BridgeError("bridge memory-only device state was lost")
+        if reason == "retry_exhausted":
+            raise BridgeError("bridge watchdog exhausted its retry budget")
+        raise BridgeError(f"bridge watchdog stopped ({reason})")
+
+    def _apply_disconnect(self, evt: dict[str, Any]) -> BridgeError | None:
+        data = evt.get("data") or {}
+        if data.get("isE2EE") is True:
+            self._set_ready_flags(e2ee=False)
+        else:
+            self._set_ready_flags(regular=False)
+        reason = _terminal_event_reason(evt, self.reconnect_policy)
+        if reason is None:
+            self._update_connection_state(
+                "reconnecting",
+                reason="network",
+                attempt=1,
+                next_retry_in=self.reconnect_policy.delay(1),
+            )
+            return None
+
+        self._update_connection_state(
+            "auth_required" if reason == "auth_required" else "fatal",
+            reason=reason,
+        )
+        if reason in {"retry_disabled", "retry_exhausted"}:
+            return BridgeError("bridge reconnect policy does not allow a retry")
+        if reason == "auth_required":
+            return BridgeError("bridge authentication is required")
+        return BridgeError(f"bridge connection failed ({reason})")
+
+    def _apply_connection_event(
+        self, evt: dict[str, Any], *, generation_recovering: bool
+    ) -> tuple[bool, BridgeError | None]:
+        """Cập nhật hai kênh trước callback, giữ lỗi terminal cho sau callback."""
+        event_type = evt.get("type")
+        if event_type == "closed":
+            self._set_ready_flags(regular=False, e2ee=False)
+            self._update_connection_state("reconnecting", reason="network")
+            return True, None
+        if event_type == "disconnected":
+            return generation_recovering, self._apply_disconnect(evt)
+        if event_type in {"ready", "reconnected"}:
+            if not generation_recovering and self._set_ready_flags(regular=True):
+                if not self.enable_e2ee or self._e2ee_connected.is_set():
+                    self._update_connection_state("connected")
+        elif event_type == "e2eeConnected":
+            if not generation_recovering and self._set_ready_flags(e2ee=True):
+                if self._connected.is_set():
+                    self._update_connection_state("connected")
+        elif event_type == "potential_message_gap":
+            self._update_connection_state(
+                self.connection_state, reason="message_gap_possible"
+            )
+        return generation_recovering, None
+
+    def _poll_loop(self, bridge: _BridgeProcess | None = None) -> None:
+        """Đọc sự kiện theo FIFO, chỉ chuyển sự kiện công khai cho ứng dụng."""
         if bridge is None:
             with self._lifecycle_lock:
                 bridge = self._bridge
@@ -661,140 +778,18 @@ class listeningE2EEEvent:
                     return
                 event_type = evt.get("type")
                 if event_type == _BRIDGE_STATE_EVENT:
-                    state = evt.get("data") or {}
-                    if state.get("generationRecovering") is True:
-                        generation_recovering = True
-                    elif state.get("generationRecovering") is False:
-                        generation_recovering = False
-                    elif generation_recovering:
-                        # Probe cũ không thể xác nhận handshake của generation mới.
-                        continue
-                    if not self._set_ready_flags(
-                        regular=_ready_flag(state.get("connected")),
-                        e2ee=_ready_flag(state.get("e2eeConnected")),
-                    ):
-                        continue
-                    all_ready = self._connected.is_set() and (
-                        not self.enable_e2ee or self._e2ee_connected.is_set()
+                    generation_recovering = self._apply_bridge_state(
+                        evt.get("data") or {},
+                        generation_recovering=generation_recovering,
                     )
-                    if all_ready:
-                        generation_recovering = False
-                        if self.connection_state != "connected":
-                            self._update_connection_state("connected")
-                    else:
-                        reason = state.get("reason")
-                        safe_reason = (
-                            reason
-                            if reason
-                            in {
-                                "network",
-                                "auth_required",
-                                "configuration",
-                                "protocol",
-                                "unknown",
-                            }
-                            else "network"
-                        )
-                        attempt = state.get("attempt")
-                        next_retry = state.get("nextRetryIn")
-                        self._update_connection_state(
-                            (
-                                "auth_required"
-                                if safe_reason == "auth_required"
-                                else (
-                                    "fatal"
-                                    if safe_reason
-                                    in {"configuration", "protocol", "unknown"}
-                                    else "reconnecting"
-                                )
-                            ),
-                            reason=safe_reason,
-                            attempt=(
-                                attempt if type(attempt) is int and attempt >= 0 else 0
-                            ),
-                            next_retry_in=(
-                                float(next_retry)
-                                if isinstance(next_retry, (int, float))
-                                and not isinstance(next_retry, bool)
-                                and next_retry >= 0
-                                else 0.0
-                            ),
-                        )
                     continue
-
                 if event_type == "bridge_fatal":
-                    self._set_ready_flags(regular=False, e2ee=False)
-                    reason = _safe_fatal_reason(evt.get("reason"))
-                    self._update_connection_state(
-                        "auth_required" if reason == "auth_required" else "fatal",
-                        reason=reason,
-                    )
-                    if self._stop.is_set():
-                        return
-                    detail = (
-                        _redact_bridge_text(evt.get("error"))
-                        if self.debug_errors
-                        else "details hidden"
-                    )
-                    _safe_print(f"[{datetime.datetime.now()}] bridge_fatal: {detail}")
-                    if reason == "auth_required":
-                        raise BridgeError("bridge authentication is required")
-                    if reason == "device_state_lost":
-                        raise BridgeError("bridge memory-only device state was lost")
-                    if reason == "retry_exhausted":
-                        raise BridgeError("bridge watchdog exhausted its retry budget")
-                    raise BridgeError(f"bridge watchdog stopped ({reason})")
+                    self._handle_bridge_fatal(evt)
+                    return
 
-                terminal_error: BridgeError | None = None
-                if event_type == "closed":
-                    self._set_ready_flags(regular=False, e2ee=False)
-                    generation_recovering = True
-                    self._update_connection_state("reconnecting", reason="network")
-                elif event_type in {"ready", "reconnected"}:
-                    if not generation_recovering and self._set_ready_flags(
-                        regular=True
-                    ):
-                        if not self.enable_e2ee or self._e2ee_connected.is_set():
-                            self._update_connection_state("connected")
-                elif event_type == "e2eeConnected":
-                    if not generation_recovering and self._set_ready_flags(e2ee=True):
-                        if self._connected.is_set():
-                            self._update_connection_state("connected")
-                elif event_type == "disconnected":
-                    data = evt.get("data") or {}
-                    if data.get("isE2EE") is True:
-                        self._set_ready_flags(e2ee=False)
-                    else:
-                        self._set_ready_flags(regular=False)
-                    reason = _terminal_event_reason(evt, self.reconnect_policy)
-                    if reason is not None:
-                        self._update_connection_state(
-                            "auth_required" if reason == "auth_required" else "fatal",
-                            reason=reason,
-                        )
-                        if reason in {"retry_disabled", "retry_exhausted"}:
-                            terminal_error = BridgeError(
-                                "bridge reconnect policy does not allow a retry"
-                            )
-                        else:
-                            terminal_error = BridgeError(
-                                "bridge authentication is required"
-                                if reason == "auth_required"
-                                else f"bridge connection failed ({reason})"
-                            )
-                    else:
-                        self._update_connection_state(
-                            "reconnecting",
-                            reason="network",
-                            attempt=1,
-                            next_retry_in=self.reconnect_policy.delay(1),
-                        )
-                elif event_type == "potential_message_gap":
-                    self._update_connection_state(
-                        self.connection_state,
-                        reason="message_gap_possible",
-                    )
-
+                generation_recovering, terminal_error = self._apply_connection_event(
+                    evt, generation_recovering=generation_recovering
+                )
                 self._dispatch(evt)
                 if terminal_error is not None:
                     raise terminal_error
