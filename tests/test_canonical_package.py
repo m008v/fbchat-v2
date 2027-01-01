@@ -184,6 +184,37 @@ def test_public_exports_come_from_canonical_snapshot() -> None:
         assert module_path.is_relative_to(TARGET_ROOT.resolve())
 
 
+@pytest.mark.parametrize("namespace", ["_messaging", "fbchat_v2._messaging"])
+def test_router_and_bot_share_the_same_event_types(namespace: str) -> None:
+    router = importlib.import_module(f"{namespace}._router")
+    bot = importlib.import_module(f"{namespace}._bot")
+    names = (
+        "BotAttachment",
+        "BotContext",
+        "BotEvent",
+        "BotMessage",
+        "BotRouter",
+        "EventKind",
+    )
+    for name in names:
+        assert getattr(router, name) is getattr(bot, name)
+
+    if namespace == "fbchat_v2._messaging":
+        package = importlib.import_module("fbchat_v2")
+        for name in (*names, "MessengerBot"):
+            assert getattr(package, name) is getattr(bot, name)
+
+    event = router.parse_bridge_event(
+        "work",
+        {
+            "type": "message",
+            "data": {"senderId": 1, "threadId": 2, "id": "mid.1", "text": "/ping"},
+        },
+    )
+    assert isinstance(event, bot.BotEvent)
+    assert isinstance(event.to_bot_message(), bot.BotMessage)
+
+
 def test_canonical_e2ee_paths_resolve_source_checkout() -> None:
     module = importlib.import_module("fbchat_v2._messaging._listening_e2ee")
 

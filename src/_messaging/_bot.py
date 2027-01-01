@@ -25,20 +25,17 @@ from _core._storage import (
 )
 from _core._traffic import TransportError
 from _core._transport import AccountTransport
+from _messaging._bot_context import BotContext
+from _messaging._bot_events import BotAttachment, BotEvent, BotMessage, EventKind
+from _messaging._event_parser import parse_bridge_event
 from _messaging._listening_e2ee import listeningE2EEEvent
 from _messaging._reconnect import ReconnectPolicy
 from _messaging._router import (
-    BotAttachment,
-    BotContext,
-    BotEvent,
-    BotMessage,
     BotRouter,
     ErrorHandler,
     EventHandler,
-    EventKind,
     Middleware,
     Predicate,
-    parse_bridge_event,
 )
 
 __all__ = [

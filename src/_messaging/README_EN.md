@@ -51,7 +51,10 @@ The package receives `dataFB` from `_core`. The application is responsible for s
 src/fbchat_v2/_messaging/
 ├── __init__.py
 ├── _bot.py                   # MessengerBot and BotManager
-├── _router.py                # BotRouter, BotContext, middleware, and event parser
+├── _bot_events.py            # BotEvent, BotMessage, BotAttachment, and EventKind
+├── _event_parser.py          # Convert bridge events to BotEvent
+├── _bot_context.py           # BotContext and actions available to handlers
+├── _router.py                # BotRouter, commands, middleware, and handler dispatch
 ├── _send.py                  # Regular text/attachment sending
 ├── _attachments.py           # File upload -> attachment ID
 ├── _listening.py             # Regular MQTT listener
@@ -75,6 +78,11 @@ src/fbchat_v2/_messaging/
 ├── README.md
 └── README_EN.md
 ```
+
+`parse_bridge_event()` checks incoming bridge data and builds a `BotEvent`.
+By default it skips messages when it identifies the bot as the sender.
+`BotRouter` selects matching handlers and passes each one a `BotContext`.
+Existing imports from `fbchat_v2` and `fbchat_v2._messaging._router` still work.
 
 ---
 

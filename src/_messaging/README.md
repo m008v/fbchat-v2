@@ -51,7 +51,10 @@ Module nhận `dataFB` từ `_core`, không tự lưu cookie hay quản lý thô
 src/fbchat_v2/_messaging/
 ├── __init__.py
 ├── _bot.py                   # MessengerBot và BotManager
-├── _router.py                # BotRouter, BotContext, middleware và parse event
+├── _bot_events.py            # BotEvent, BotMessage, BotAttachment và EventKind
+├── _event_parser.py          # Chuyển sự kiện từ bridge thành BotEvent
+├── _bot_context.py           # BotContext và các thao tác dành cho handler
+├── _router.py                # BotRouter, lệnh, middleware và điều phối handler
 ├── _send.py                  # Gửi text/attachment thường
 ├── _attachments.py           # Upload file -> attachment ID
 ├── _listening.py             # MQTT listener thường
@@ -75,6 +78,12 @@ src/fbchat_v2/_messaging/
 ├── README.md
 └── README_EN.md
 ```
+
+Khi bridge gửi sự kiện, `parse_bridge_event()` kiểm tra dữ liệu và tạo
+`BotEvent`. Mặc định, hàm này bỏ qua tin nhắn nếu nhận ra chính bot là
+người gửi. `BotRouter` chọn các handler phù hợp và truyền `BotContext` cho
+từng handler. Các lệnh import từ `fbchat_v2` và `fbchat_v2._messaging._router`
+vẫn hoạt động như trước.
 
 ---
 
