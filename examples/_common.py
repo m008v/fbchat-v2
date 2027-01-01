@@ -16,6 +16,9 @@ class Message(TypedDict):
     messageID: str
 
 
+_SessionAndMessages = tuple[dict[str, object], AsyncIterator[Message]]
+
+
 class ConfigurationError(ValueError):
     """Lỗi cấu hình do ví dụ tạo, không chứa giá trị cookie/provider."""
 
@@ -49,9 +52,7 @@ async def stop_listener(task: asyncio.Task[None]) -> None:
 
 
 @asynccontextmanager
-async def standard_messages() -> (
-    AsyncIterator[tuple[dict[str, object], AsyncIterator[Message]]]
-):
+async def standard_messages() -> AsyncIterator[_SessionAndMessages]:
     thread_id = required_env("FB_THREAD_ID")
     if not thread_id.isdecimal():
         raise ConfigurationError("FB_THREAD_ID phải là ID nhóm dạng số.")
