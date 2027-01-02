@@ -57,7 +57,9 @@ src/fbchat_v2/_messaging/
 ├── _router.py                # BotRouter, commands, middleware, and handler dispatch
 ├── _send.py                  # Regular text/attachment sending
 ├── _attachments.py           # File upload -> attachment ID
-├── _listening.py             # Regular MQTT listener
+├── _listening.py             # MQTT connection, sync, and reconnect loop
+├── _mqtt_payload.py          # Parse deltas and build sync requests
+├── _mqtt_receive.py          # Shared queue for blocking and async readers
 ├── _listening_e2ee.py        # Backward-compatible E2EE listener facade
 ├── _bridge_redaction.py      # Log/secret redaction and event shape guard
 ├── _bridge_errors.py         # Protocol constants and bridge error classifier

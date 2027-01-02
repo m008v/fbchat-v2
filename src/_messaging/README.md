@@ -57,7 +57,9 @@ src/fbchat_v2/_messaging/
 ├── _router.py                # BotRouter, lệnh, middleware và điều phối handler
 ├── _send.py                  # Gửi text/attachment thường
 ├── _attachments.py           # Upload file -> attachment ID
-├── _listening.py             # MQTT listener thường
+├── _listening.py             # Kết nối MQTT, đồng bộ và thử lại
+├── _mqtt_payload.py          # Đọc delta và tạo yêu cầu đồng bộ
+├── _mqtt_receive.py          # Hàng đợi chung cho luồng đọc blocking và async
 ├── _listening_e2ee.py        # Facade listener E2EE tương thích ngược
 ├── _bridge_redaction.py      # Che log/secret và kiểm tra event shape
 ├── _bridge_errors.py         # Hằng số giao thức và phân loại lỗi bridge

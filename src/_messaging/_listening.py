@@ -21,15 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-import json
-import math
-import queue
 import ssl
-import sys
 import threading
 import time
-from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections import OrderedDict
 from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -45,7 +40,19 @@ from _core._http import (
 from _core._utils import generate_client_id, generate_session_id, json_minimal
 from _features._thread import _all_thread_data
 from _messaging._mqtt_client import connack_rc, mqtt_client_options
+from _messaging._mqtt_payload import (
+    body_from_delta,
+    decode_sync_payload,
+    fresh_body_results,
+    sync_request,
+)
 from _messaging._mqtt_proxy import configure_mqtt_proxy, parse_mqtt_proxy
+from _messaging._mqtt_receive import (
+    DEFAULT_MESSAGE_QUEUE_MAXSIZE as DEFAULT_MESSAGE_QUEUE_MAXSIZE,
+    _MessageQueue as _MessageQueue,
+    _MessageReceiver,
+    _validate_receive_timeout as _validate_receive_timeout,
+)
 from _messaging._reconnect import (
     ConnectionCallback,
     ConnectionFailure,
@@ -59,91 +66,16 @@ from _messaging._reconnect import (
 if TYPE_CHECKING:
     from _core._transport import AccountTransport
 
-DEFAULT_MESSAGE_QUEUE_MAXSIZE = 1000
 _CONNECT_TIMEOUT_SECONDS = 5.0
 _MESSAGE_DEDUPE_TTL_SECONDS = 600.0
 _MESSAGE_DEDUPE_MAXSIZE = 4096
 
 
-def _validate_receive_timeout(timeout: float | None) -> None:
-    if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
-        raise ValueError("'timeout' must be a finite, non-negative number")
-
-
-class _MessageQueue(queue.Queue[dict[str, Any]]):
-    """Keep arrival times in lockstep with blocking reads and overflow drops."""
-
-    def __init__(self, maxsize: int, notify: Callable[[], None]) -> None:
-        super().__init__(maxsize)
-        self._arrivals: deque[float] = deque()
-        self._notify = notify
-
-    def put(
-        self, item: dict[str, Any], block: bool = True, timeout: float | None = None
-    ) -> None:
-        super().put(item, block=block, timeout=timeout)
-        # Release the queue mutex before taking the listener's receive lock.
-        self._notify()
-
-    if sys.version_info >= (3, 13):
-
-        def shutdown(self, immediate: bool = False) -> None:
-            super().shutdown(immediate)
-            self._notify()
-
-    def put_latest(self, item: dict[str, Any]) -> bool:
-        """Insert an event and report whether it actually displaced another."""
-        try:
-            self.put_nowait(item)
-            return False
-        except queue.Full:
-            # A reader may have made space since put_nowait() failed.
-            with self.not_full:
-                if sys.version_info >= (3, 13) and self.is_shutdown:
-                    raise queue.ShutDown
-                dropped = self.maxsize > 0 and self._qsize() >= self.maxsize
-                if dropped:
-                    self._get()
-                else:
-                    # A replacement inherits the discarded item's task slot.
-                    self.unfinished_tasks += 1
-                self._put(item)
-                self.not_empty.notify()
-            self._notify()
-            return dropped
-
-    # Queue calls both hooks under its mutex, including for get_nowait().
-    def _put(self, item: dict[str, Any]) -> None:
-        self._arrivals.append(time.monotonic())
-        super()._put(item)
-
-    def _get(self) -> dict[str, Any]:
-        self._arrivals.popleft()
-        return super()._get()
-
-    def get_if_ready(
-        self, deadline: float | None, *, raise_on_shutdown: bool = False
-    ) -> dict[str, Any] | None:
-        # A wake-up may belong to a message already taken by another reader.
-        # Check the actual head and remove it under the same queue lock.
-        with self.not_empty:
-            if not self._arrivals:
-                if (
-                    sys.version_info >= (3, 13)
-                    and raise_on_shutdown
-                    and self.is_shutdown
-                ):
-                    raise queue.ShutDown
-                return None
-            if deadline is not None and self._arrivals[0] > deadline:
-                return None
-            item = self._get()
-            self.not_full.notify()
-            return item
-
-
-class listeningEvent:
+class listeningEvent(_MessageReceiver):
     """Listener MQTT có queue giới hạn và API async không chặn event loop."""
+
+    _fresh_body_results = staticmethod(fresh_body_results)
+    _body_from_delta = staticmethod(body_from_delta)
 
     def __init__(
         self,
@@ -154,24 +86,10 @@ class listeningEvent:
         on_connection_state: ConnectionCallback | None = None,
         proxy: str | None = None,
     ) -> None:
-        try:
-            queue_size = int(message_queue_maxsize)
-        except (TypeError, ValueError):
-            queue_size = DEFAULT_MESSAGE_QUEUE_MAXSIZE
-        if queue_size < 1:
-            queue_size = DEFAULT_MESSAGE_QUEUE_MAXSIZE
-
+        # Producers and readers compare deadlines against the same clock.
+        super().__init__(message_queue_maxsize, clock=lambda: time.monotonic())
         self.bodyResults = self._fresh_body_results()
-        self.messageQueueMaxSize = queue_size
-        self.messageQueue = _MessageQueue(queue_size, self._wake_message_waiters)
-        # Khi phát tin, queue gọi lại _wake_message_waiters() ngay trên
-        # luồng đang giữ khóa để kiểm tra phiên và cập nhật dữ liệu.
-        self._receive_lock = threading.RLock()
-        self._receive_ready = threading.Condition(self._receive_lock)
-        self._receive_generation = 0
-        self._receivers: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
         self._pending_starts: set[threading.Event] = set()
-        self.droppedMessages = 0
         self.syncToken: str | None = None
         self.lastSeqID: int | None = None
         self.dataFB = dataFB
@@ -179,7 +97,6 @@ class listeningEvent:
         self.retry_count = 0
         self.max_retries = 3
         self.mqtt: mqtt.Client | None = None
-        self._stop_event = threading.Event()
         self._reconnect_requested = threading.Event()
         if reconnect_policy is not None and not isinstance(
             reconnect_policy, ReconnectPolicy
@@ -260,85 +177,6 @@ class listeningEvent:
             self._recent_messages.popitem(last=False)
         return True
 
-    @staticmethod
-    def _fresh_body_results() -> dict[str, Any]:
-        return {
-            "body": None,
-            "timestamp": 0,
-            "userID": 0,
-            "messageID": None,
-            "replyToID": 0,
-            "type": None,
-            "attachments": {"id": 0, "url": None},
-        }
-
-    def get_message_blocking(
-        self, block: bool = False, timeout: float | None = None
-    ) -> dict[str, Any] | None:
-        """Chờ tối đa đến khi phiên hiện tại dừng, vẫn cho phép đọc tin có sẵn."""
-        if block:
-            _validate_receive_timeout(timeout)
-        deadline = time.monotonic() + timeout if block and timeout is not None else None
-        with self._receive_ready:
-            generation = self._receive_generation
-            while generation == self._receive_generation:
-                body = self.messageQueue.get_if_ready(deadline, raise_on_shutdown=True)
-                if body is not None or not block or self._stop_event.is_set():
-                    return body
-                remaining = None if deadline is None else deadline - time.monotonic()
-                if remaining is not None and remaining <= 0:
-                    return None
-                self._receive_ready.wait(remaining)
-        return None
-
-    async def get_message(self, timeout: float | None = None) -> dict[str, Any] | None:
-        """Chờ tin nhắn, trả None khi hết hạn hoặc đã ngắt kết nối và queue rỗng."""
-        _validate_receive_timeout(timeout)
-        loop = asyncio.get_running_loop()
-        deadline = None if timeout is None else time.monotonic() + timeout
-        generation: int | None = None
-        while True:
-            # Check and subscribe atomically with respect to notification.
-            with self._receive_lock:
-                if generation is not None and generation != self._receive_generation:
-                    return None
-                # A graceful shutdown can follow the last put while its
-                # notification waits for this lock. Drain before returning None.
-                shutdown = sys.version_info >= (3, 13) and self.messageQueue.is_shutdown
-                body = self.messageQueue.get_if_ready(deadline)
-                if body is not None or self._stop_event.is_set() or shutdown:
-                    return body
-                remaining = None if deadline is None else deadline - time.monotonic()
-                if remaining is not None and remaining <= 0:
-                    return None
-                generation = self._receive_generation
-                ready = asyncio.Event()
-                self._receivers[ready] = loop
-
-            timer = None
-            try:
-                if remaining is not None:
-                    timer = loop.call_later(remaining, ready.set)
-                await ready.wait()
-            finally:
-                if timer is not None:
-                    timer.cancel()
-                with self._receive_lock:
-                    self._receivers.pop(ready, None)
-
-    def _wake_message_waiters(self) -> None:
-        with self._receive_ready:
-            self._receive_ready.notify_all()
-            if not self._receivers:
-                return
-            waiters, self._receivers = self._receivers, {}
-        for ready, loop in waiters.items():
-            try:
-                loop.call_soon_threadsafe(ready.set)
-            except RuntimeError:
-                if not loop.is_closed():
-                    raise
-
     def _stop_receiving(
         self, *, only_if_idle: bool = False, owner: threading.Event | None = None
     ) -> mqtt.Client | None:
@@ -368,47 +206,6 @@ class listeningEvent:
                 f"(max={self.messageQueueMaxSize}); đã bỏ tin cũ nhất; "
                 f"tổng số tin bị bỏ={dropped}"
             )
-
-    def _body_from_delta(self, delta: Any) -> dict[str, Any] | None:
-        if not isinstance(delta, dict):
-            return None
-        metadata = delta.get("messageMetadata")
-        if not isinstance(metadata, dict):
-            return None
-
-        thread_key = metadata.get("threadKey")
-        if not isinstance(thread_key, dict):
-            return None
-        other_user_id = thread_key.get("otherUserFbId")
-        body = self._fresh_body_results()
-        body.update(
-            {
-                "body": delta.get("body"),
-                "timestamp": metadata.get("timestamp", 0),
-                "userID": metadata.get("actorFbId", 0),
-                "messageID": metadata.get("messageId"),
-                "replyToID": (
-                    other_user_id
-                    if other_user_id is not None
-                    else thread_key.get("threadFbId", 0)
-                ),
-                "type": "user" if other_user_id is not None else "thread",
-            }
-        )
-        attachments = delta.get("attachments")
-        if (
-            isinstance(attachments, list)
-            and attachments
-            and isinstance(attachments[0], dict)
-        ):
-            attachment = attachments[0]
-            body["attachments"]["id"] = attachment.get("fbid", 0)
-            mercury = attachment.get("mercury")
-            blob = mercury.get("blob_attachment") if isinstance(mercury, dict) else None
-            preview = blob.get("preview") if isinstance(blob, dict) else None
-            if isinstance(preview, dict):
-                body["attachments"]["url"] = preview.get("uri")
-        return body
 
     @staticmethod
     def _coerce_seq_id(value: Any, source: str = "seq_id") -> int | None:
@@ -505,49 +302,40 @@ class listeningEvent:
             "auth_required" if reason == "auth_required" else "fatal", reason
         )
 
+    def _queue_cursor(self, client: mqtt.Client) -> tuple[int, str | None] | None:
+        """Chụp cặp sequence và token, chỉ cho phép một lượt làm mới tại một thời điểm."""
+        with self._sequence_lock:
+            if self.syncToken is not None and self.lastSeqID is not None:
+                return self.lastSeqID, self.syncToken
+            if self._queue_lookup_thread is not None:
+                return None
+            self._queue_lookup_thread = threading.get_ident()
+            self._sequence_generation += 1
+            self._sequence_error = None
+            self.syncToken = None
+        try:
+            self.get_last_seq_id_blocking()
+        finally:
+            with self._sequence_lock:
+                seq_id, error = self.lastSeqID, self._sequence_error
+                self._queue_lookup_thread = None
+        if seq_id is not None and error in (None, "network"):
+            return seq_id, None
+        reason = error or "unknown"
+        if reason != "network":
+            self._mark_fatal(reason)
+        self._reconnect_requested.set()
+        client.disconnect()
+        return None
+
     def _publish_pending_queue(self, client: mqtt.Client) -> bool:
         if self._stop_event.is_set() or self._fatal_reason is not None:
             return False
-        with self._sequence_lock:
-            sync_token, seq_id = self.syncToken, self.lastSeqID
-            if sync_token is None or seq_id is None:
-                if self._queue_lookup_thread is not None:
-                    return False
-                self._queue_lookup_thread = threading.get_ident()
-                self._sequence_generation += 1
-                self._sequence_error = None
-                self.syncToken = sync_token = None
-        if sync_token is None:
-            try:
-                self.get_last_seq_id_blocking()
-            finally:
-                with self._sequence_lock:
-                    seq_id, error = self.lastSeqID, self._sequence_error
-                    self._queue_lookup_thread = None
-            if seq_id is None or error not in (None, "network"):
-                reason = error or "unknown"
-                if reason != "network":
-                    self._mark_fatal(reason)
-                self._reconnect_requested.set()
-                client.disconnect()
-                return False
-
-        queue: dict[str, Any] = {
-            "sync_api_version": 10,
-            "max_deltas_able_to_process": 1000,
-            "delta_batch_size": 500,
-            "encoding": "JSON",
-            "entity_fbid": self.dataFB["FacebookID"],
-            "orca_version": "1.2.0",
-        }
-        if sync_token is None:
-            topic = "/messenger_sync_create_queue"
-            queue["initial_titan_sequence_id"] = seq_id
-            queue["device_params"] = None
-        else:
-            topic = "/messenger_sync_get_diffs"
-            queue["last_seq_id"] = seq_id
-            queue["sync_token"] = sync_token
+        cursor = self._queue_cursor(client)
+        if cursor is None:
+            return False
+        seq_id, sync_token = cursor
+        topic, queue = sync_request(self.dataFB["FacebookID"], seq_id, sync_token)
         # A disconnect or terminal error can race the blocking sequence request.
         if self._stop_event.is_set() or self._fatal_reason is not None:
             return False
@@ -594,27 +382,11 @@ class listeningEvent:
     def _on_message(self, client: mqtt.Client, userdata: Any, msg: Any) -> None:
         if not self._accepts_message(client):
             return
-        try:
-            payload = json.loads(msg.payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            _safe_print("Không thể giải mã dữ liệu MQTT trên /t_ms.")
+        decoded = decode_sync_payload(msg.payload)
+        if decoded is None:
             return
-
-        if not isinstance(payload, dict):
-            _safe_print("Bỏ qua dữ liệu MQTT vì payload không phải JSON object.")
-            return
-        deltas = payload.get("deltas")
-        if deltas is not None and not isinstance(deltas, list):
-            _safe_print("Bỏ qua dữ liệu MQTT vì trường deltas không phải danh sách.")
-            return
-        sync_token: str | None = None
-        if "syncToken" in payload and "firstDeltaSeqId" in payload:
-            sync_token = payload.get("syncToken")
-            if not isinstance(sync_token, str) or not sync_token:
-                _safe_print("Bỏ qua dữ liệu MQTT vì syncToken không hợp lệ.")
-                return
-
-        for delta in deltas or []:
+        payload, sync_token = decoded
+        for delta in payload.get("deltas") or ():
             body = self._body_from_delta(delta)
             # Không giữ khóa khi đọc delta. Kiểm tra lại trước khi ghi vào
             # bộ nhớ chống trùng và queue vì disconnect có thể vừa hoàn tất.
@@ -638,9 +410,10 @@ class listeningEvent:
                     payload["lastIssuedSeqId"], "MQTT lastIssuedSeqId"
                 )
 
-        if "errorCode" not in payload:
-            return
-        error = payload["errorCode"]
+        if "errorCode" in payload:
+            self._handle_queue_error(client, payload["errorCode"])
+
+    def _handle_queue_error(self, client: mqtt.Client, error: object) -> None:
         is_overflow = error == 100 or str(error).upper() == "ERROR_QUEUE_OVERFLOW"
         with self._receive_lock:
             if not self._accepts_message(client):
@@ -739,6 +512,54 @@ class listeningEvent:
         """Run one MQTT supervisor; startup and runtime share the retry policy."""
         self._run_listener()
 
+    def _run_connection(self) -> str | None:
+        """Chạy một client, đóng nó và trả về lý do kết thúc cho vòng retry."""
+        self._reconnect_requested.clear()
+        self._connected_since = None
+        client: mqtt.Client | None = None
+        try:
+            self._prepare_mqtt_transport()
+            client = self._build_client()
+            with self._receive_lock:
+                self.mqtt = client
+            if self._stop_event.is_set():
+                return None
+            connect_result = client.connect(
+                "edge-chat.facebook.com", port=443, keepalive=10
+            )
+            if (
+                isinstance(connect_result, int)
+                and connect_result != mqtt.MQTT_ERR_SUCCESS
+            ):
+                raise ConnectionFailure("network")
+            if not self._stop_event.is_set():
+                client.loop_forever(retry_first_connection=False)
+            return self._fatal_reason or "network"
+        except Exception as error:
+            return self._fatal_reason or classify_connection_error(error)
+        finally:
+            if client is not None:
+                try:
+                    client.disconnect()
+                except (OSError, ValueError):
+                    _safe_print("MQTT cleanup failed (details hidden).")
+            with self._receive_lock:
+                if self.mqtt is client:
+                    self.mqtt = None
+
+    def _retry_delay(self, attempts: int) -> float:
+        if not self.reconnect_policy.allows(attempts):
+            reason = (
+                "retry_disabled"
+                if not self.reconnect_policy.enabled
+                else "retry_exhausted"
+            )
+            self._connection_tracker.update("fatal", reason, attempts)
+            raise ConnectionFailure(reason)
+        delay = self.reconnect_policy.delay(attempts)
+        self._connection_tracker.update("reconnecting", "network", attempts, delay)
+        return delay
+
     def _run_listener(
         self,
         cancelled: threading.Event | None = None,
@@ -765,40 +586,8 @@ class listeningEvent:
                 return
             self._connection_tracker.update("starting")
             while not self._stop_event.is_set():
-                self._reconnect_requested.clear()
-                self._connected_since = None
-                client: mqtt.Client | None = None
-                reason = "network"
-                try:
-                    self._prepare_mqtt_transport()
-                    client = self._build_client()
-                    with self._receive_lock:
-                        self.mqtt = client
-                    if self._stop_event.is_set():
-                        break
-                    connect_result = client.connect(
-                        "edge-chat.facebook.com", port=443, keepalive=10
-                    )
-                    if (
-                        isinstance(connect_result, int)
-                        and connect_result != mqtt.MQTT_ERR_SUCCESS
-                    ):
-                        raise ConnectionFailure("network")
-                    if not self._stop_event.is_set():
-                        client.loop_forever(retry_first_connection=False)
-                    reason = self._fatal_reason or "network"
-                except Exception as error:
-                    reason = self._fatal_reason or classify_connection_error(error)
-                finally:
-                    if client is not None:
-                        try:
-                            client.disconnect()
-                        except (OSError, ValueError):
-                            _safe_print("MQTT cleanup failed (details hidden).")
-                    with self._receive_lock:
-                        if self.mqtt is client:
-                            self.mqtt = None
-                if self._stop_event.is_set():
+                reason = self._run_connection()
+                if reason is None or self._stop_event.is_set():
                     break
                 if reason != "network":
                     self._mark_fatal(reason)
@@ -810,18 +599,7 @@ class listeningEvent:
                 ):
                     attempts = 0
                 attempts += 1
-                if not self.reconnect_policy.allows(attempts):
-                    reason = (
-                        "retry_disabled"
-                        if not self.reconnect_policy.enabled
-                        else "retry_exhausted"
-                    )
-                    self._connection_tracker.update("fatal", reason, attempts)
-                    raise ConnectionFailure(reason)
-                delay = self.reconnect_policy.delay(attempts)
-                self._connection_tracker.update(
-                    "reconnecting", "network", attempts, delay
-                )
+                delay = self._retry_delay(attempts)
                 if self._stop_event.wait(delay):
                     break
         finally:
