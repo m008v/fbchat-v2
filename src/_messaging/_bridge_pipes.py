@@ -1,4 +1,4 @@
-"""Bounded shutdown of one bridge subprocess and its pipe workers."""
+"""Đọc stderr và đóng các pipe của từng tiến trình bridge."""
 
 from __future__ import annotations
 
@@ -10,6 +10,73 @@ from collections.abc import Sequence
 from typing import IO
 
 from _core._console import safe_print
+from _messaging._bridge_redaction import _redact_bridge_text
+
+
+def drain_stderr(
+    proc: subprocess.Popen[bytes],
+    *,
+    stop_event: threading.Event,
+    log_stderr: bool,
+    chunk_size: int,
+    line_limit: int,
+) -> None:
+    """Đọc liên tục để bridge không kẹt khi pipe đầy, kể cả lúc tắt log."""
+    assert proc.stderr is not None
+    pending = bytearray()
+    discarding = False
+    while True:
+        try:
+            chunk = proc.stderr.read(chunk_size)
+        except (OSError, ValueError):
+            # Đóng pipe trong shutdown có thể đánh thức reader bằng lỗi.
+            if log_stderr and not stop_event.is_set():
+                safe_print(
+                    "[bridge stderr] read failed (details hidden)", file=sys.stderr
+                )
+            return
+        if not chunk:
+            break
+        if not log_stderr:
+            continue
+
+        start = 0
+        while start < len(chunk):
+            newline = chunk.find(b"\n", start)
+            end = len(chunk) if newline < 0 else newline
+            if not discarding:
+                if len(pending) + end - start > line_limit:
+                    pending.clear()
+                    discarding = True
+                    # Không log prefix/tail: secret có thể nằm qua ranh giới
+                    # chunk hoặc là field của một JSON line chưa hoàn chỉnh.
+                    safe_print(
+                        "[bridge stderr] discarded oversized log line (content hidden)",
+                        file=sys.stderr,
+                    )
+                else:
+                    pending.extend(chunk[start:end])
+            if newline < 0:
+                break
+            if not discarding:
+                _log_stderr_line(pending)
+            pending.clear()
+            discarding = False
+            start = newline + 1
+
+    if pending and not discarding:
+        _log_stderr_line(pending)
+
+
+def _log_stderr_line(raw: bytearray) -> None:
+    # Decode cả dòng để không làm hỏng UTF-8 bị chia giữa hai lần đọc.
+    line = raw.decode("utf-8", errors="replace").rstrip()
+    try:
+        redacted = _redact_bridge_text(line)
+    except RecursionError:
+        # JSON lồng quá sâu vẫn có thể nhỏ hơn giới hạn byte của dòng.
+        redacted = "discarded malformed log line (content hidden)"
+    safe_print(f"[bridge stderr] {redacted}", file=sys.stderr)
 
 
 def _close_pipe(pipe: IO[bytes] | None) -> None:

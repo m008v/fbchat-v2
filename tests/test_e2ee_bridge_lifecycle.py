@@ -15,6 +15,7 @@ import pytest
 
 import main as sample_main
 from _bridge_fixture import write_bridge_script
+from _messaging import _bridge_process
 from _messaging import _listening_e2ee as e2ee
 from _messaging import _send_e2ee as e2ee_sender
 
@@ -1303,7 +1304,27 @@ def test_watchdog_kills_hung_rpc_and_respawns(tmp_path: Path) -> None:
         bridge.close()
 
 
-def test_blocked_pipe_write_honors_timeout_and_close_is_bounded(tmp_path: Path) -> None:
+@pytest.fixture
+def large_rpc_params(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    # Encode the first request before starting the 100 ms timeout. Otherwise
+    # a busy runner can spend the whole budget in JSON without touching stdin.
+    payload = {"payload": "x" * (8 * 1024 * 1024)}
+    encode = _bridge_process._encode_request
+    line = encode(1, "large", payload, limit=e2ee._BridgeProcess.MAX_RPC_REQUEST_BYTES)
+
+    def encode_request(request_id, method, params, *, limit):
+        if request_id == 1 and method == "large" and params is payload:
+            assert len(line) <= limit
+            return line
+        return encode(request_id, method, params, limit=limit)
+
+    monkeypatch.setattr(_bridge_process, "_encode_request", encode_request)
+    return payload
+
+
+def test_blocked_pipe_write_honors_timeout_and_close_is_bounded(
+    tmp_path: Path, large_rpc_params: dict[str, str]
+) -> None:
     command = _write_bridge_script(
         tmp_path,
         """
@@ -1319,11 +1340,7 @@ def test_blocked_pipe_write_honors_timeout_and_close_is_bounded(tmp_path: Path) 
 
     def send_large_request() -> None:
         try:
-            bridge.call_blocking(
-                "large",
-                {"payload": "x" * (8 * 1024 * 1024)},
-                timeout=0.1,
-            )
+            bridge.call_blocking("large", large_rpc_params, timeout=0.1)
         except BaseException as exc:
             errors.append(exc)
 
@@ -1496,7 +1513,9 @@ def test_response_timeout_rejects_same_generation_calls_before_watchdog(
         bridge.close()
 
 
-def test_watchdog_recovers_after_blocked_pipe_write_timeout(tmp_path: Path) -> None:
+def test_watchdog_recovers_after_blocked_pipe_write_timeout(
+    tmp_path: Path, large_rpc_params: dict[str, str]
+) -> None:
     launches = tmp_path / "launches.txt"
     first_ready = tmp_path / "first-ready.txt"
     command = _write_bridge_script(
@@ -1541,11 +1560,7 @@ def test_watchdog_recovers_after_blocked_pipe_write_timeout(tmp_path: Path) -> N
 
     def send_large_request() -> None:
         try:
-            bridge.call_blocking(
-                "large",
-                {"payload": "x" * (8 * 1024 * 1024)},
-                timeout=0.1,
-            )
+            bridge.call_blocking("large", large_rpc_params, timeout=0.1)
         except BaseException as exc:
             errors.append(exc)
 

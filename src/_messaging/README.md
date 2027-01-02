@@ -62,8 +62,10 @@ src/fbchat_v2/_messaging/
 ├── _bridge_redaction.py      # Che log/secret và kiểm tra event shape
 ├── _bridge_errors.py         # Hằng số giao thức và phân loại lỗi bridge
 ├── _bridge_binary.py         # Tìm, kiểm tra SHA-256 và tải binary bridge
-├── _bridge_pipes.py          # Chờ luồng đọc, ghi và đóng pipe của từng tiến trình
-├── _bridge_process.py        # Subprocess RPC và luồng pipe stdin/stdout
+├── _bridge_pipes.py          # Đọc stderr, chờ các luồng và đóng pipe
+├── _bridge_rpc.py            # Mã hóa lệnh và ghép phản hồi theo ID và tiến trình
+├── _bridge_startup.py        # Khởi tạo client và thử lại từng bước kết nối
+├── _bridge_process.py        # Quản lý tiến trình con, ghi stdin và đọc stdout
 ├── _bridge_watchdog.py       # Health probe và watchdog respawn generation
 ├── _reconnect.py             # Retry policy và trạng thái kết nối
 ├── _bridge_actions.py        # Action async qua JSON-RPC
