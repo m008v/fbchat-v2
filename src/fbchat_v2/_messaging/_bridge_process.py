@@ -35,7 +35,11 @@ from fbchat_v2._messaging._bridge_errors import (
     _validate_bridge_hello,
 )
 from fbchat_v2._messaging._bridge_event_queue import _BridgeEventQueue, _recovery_marker
-from fbchat_v2._messaging._bridge_pipes import close_process_pipes, drain_stderr, request_eof
+from fbchat_v2._messaging._bridge_pipes import (
+    close_process_pipes,
+    drain_stderr,
+    request_eof,
+)
 from fbchat_v2._messaging._bridge_redaction import (
     _is_valid_bridge_event,
     _redact_bridge_text,

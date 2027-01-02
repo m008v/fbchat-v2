@@ -48,6 +48,11 @@ lấy output đã kiểm tra của generator và README hai ngôn ngữ. Giữ l
 package-only cùng cấu hình build riêng của nhánh `pypi`; không chép build hook
 của main vì checkout này không có source legacy để sinh lại package.
 
+Sau khi đồng bộ bản phát triển, chạy `ruff format src README.md README_EN.md`
+để ngắt các dòng import dài do thêm tiền tố `fbchat_v2.` và định dạng ví dụ
+Python trong hai README. Chạy `black --check .` và `ruff format --check .`
+để kiểm tra lại. Cả hai công cụ đều giữ nguyên file checksum của bridge.
+
 Khi đồng bộ cho một bản phát hành chính thức, giữ nguyên
 `_messaging/_bridge_checksums.py` đã bind từ release sdist tương ứng;
 không dùng bản build thử từ snapshot development để thay artifact đã phát hành

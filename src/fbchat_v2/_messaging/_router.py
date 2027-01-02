@@ -11,7 +11,12 @@ from dataclasses import dataclass
 from typing import get_args
 
 from fbchat_v2._messaging._bot_context import BotActionsClient, BotContext
-from fbchat_v2._messaging._bot_events import BotAttachment, BotEvent, BotMessage, EventKind
+from fbchat_v2._messaging._bot_events import (
+    BotAttachment,
+    BotEvent,
+    BotMessage,
+    EventKind,
+)
 from fbchat_v2._messaging._event_parser import parse_bridge_event
 
 # Giữ các tên đã có để bot đang import từ _router tiếp tục chạy.

@@ -1,5 +1,12 @@
 # Agent Memories
 
+## 2027-01-03 - Định dạng mã và ví dụ trên nhánh pypi
+
+- **Thay đổi** Ngắt ba dòng import trong `_bot.py`, `_bridge_process.py`, `_router.py` và định dạng hai ví dụ Python trong mỗi README. AST của ba module và 12 đoạn Python trong hai README giữ nguyên. Đã ghi cách định dạng sau khi đồng bộ bản phát triển vào `PACKAGING.md`.
+- **Checksum** Ruff Format dùng cùng ngoại lệ với Black cho `_bridge_checksums.py`. Ruff lint vẫn kiểm tra file này. Đã đối chiếu từng byte với wheel chính thức và kiểm tra SHA-256 của cả hai bản phân phối v2.4.4. Không phát hành bản mới.
+- **Kiểm tra** `black --check .`, `ruff format --check .`, `ruff check .`, mypy, compileall, UTF-8, build và Twine strict đạt. Với `-W error`, checkout đạt 17/17 test, wheel trên Python 3.12 và sdist trên 3.14 mỗi bản đạt 17 test đóng gói và 149 test chức năng. Từng bản cài khớp 83 file nguồn.
+- **Đối chiếu main** Trên macOS với Python 3.12, bộ test tại `a00e1ab` đạt 1.783 ca, bỏ qua hai ca ACL riêng Windows. Bản sao đã định dạng ba import đạt thêm 174/174 ca chức năng.
+
 ## 2027-01-03 - Đồng bộ chú thích hàm từ main sau v2.4.4
 
 - **Phạm vi** Lấy 844 chú thích tiếng Việt (670 `def`, 174 `async def`) trong 63 file từ bản sinh bởi `scripts/sync_canonical_package.py` ở `a00e1ab`. Gói không chứa `src/main.py` và hai script thử E2EE nên 45 chú thích ở đó chỉ có trên main.

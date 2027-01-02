@@ -111,6 +111,10 @@ line-length = 88
 # Ruff bắt các lỗi parser/runtime-critical; Black chịu trách nhiệm định dạng.
 select = ["E9", "F"]
 
+[tool.ruff.format]
+# Giữ nguyên file checksum do workflow phát hành tạo ra. Ruff vẫn lint file này.
+exclude = ["src/fbchat_v2/_messaging/_bridge_checksums.py"]
+
 [tool.black]
 target-version = ["py310"]
 line-length = 88

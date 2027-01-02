@@ -432,11 +432,7 @@ Trong FastAPI, Jupyter hoặc bot framework đã có event loop, gọi `await da
 from fbchat_v2._messaging._send import api as SendAPI
 
 sender = SendAPI()
-result = await sender.send(
-    data_fb,
-    "Xin chào từ fbchat-v2",
-    threadID="100012345678"
-)
+result = await sender.send(data_fb, "Xin chào từ fbchat-v2", threadID="100012345678")
 if result.get("error"):
     raise RuntimeError(result["payload"]["error-description"])
 ```
@@ -528,9 +524,7 @@ async def run_listener(data_fb: dict) -> None:
             events.get_nowait()
         events.put_nowait(event)
 
-    listener.on_message(
-        lambda event: loop.call_soon_threadsafe(enqueue, event)
-    )
+    listener.on_message(lambda event: loop.call_soon_threadsafe(enqueue, event))
     listener_task = asyncio.create_task(listener.connect_mqtt())
 
     try:
