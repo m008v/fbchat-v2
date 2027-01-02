@@ -472,6 +472,11 @@ MQTT chỉ thay `syncToken` và đặt lại bộ đếm thử lại khi sequenc
 và không nhỏ hơn giá trị đang lưu. Listener vẫn chuyển các tin hợp lệ trong
 cùng gói khi bỏ qua một sequence cũ hoặc sai định dạng.
 
+Khi nối lại, listener bỏ qua callback đến muộn từ client cũ. Nếu gọi
+`disconnect()` trong lúc listener đang đọc một tin, tin còn đang giải mã
+sẽ không vào hàng đợi và không làm thay đổi vị trí đồng bộ. Các tin đã
+vào hàng đợi trước đó vẫn đọc được.
+
 Event sau khi chuẩn hóa:
 
 ```python

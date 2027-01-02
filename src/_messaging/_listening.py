@@ -164,7 +164,9 @@ class listeningEvent:
         self.bodyResults = self._fresh_body_results()
         self.messageQueueMaxSize = queue_size
         self.messageQueue = _MessageQueue(queue_size, self._wake_message_waiters)
-        self._receive_lock = threading.Lock()
+        # Khi phát tin, queue gọi lại _wake_message_waiters() ngay trên
+        # luồng đang giữ khóa để kiểm tra phiên và cập nhật dữ liệu.
+        self._receive_lock = threading.RLock()
         self._receive_ready = threading.Condition(self._receive_lock)
         self._receive_generation = 0
         self._receivers: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
@@ -191,14 +193,12 @@ class listeningEvent:
         self._resolved_proxy: str | None = self._proxy
         self._connection_tracker = ConnectionStateTracker(on_connection_state)
         self._run_lock = threading.Lock()
-        self._client_lock = threading.Lock()
         self._fatal_reason: str | None = None
         self._connected_since: float | None = None
         self._sequence_lock = threading.Lock()
         self._sequence_generation = 0
         self._queue_lookup_thread: int | None = None
         self._sequence_error: str | None = None
-        self._dedupe_lock = threading.Lock()
         self._recent_messages: OrderedDict[tuple[str, str], float] = OrderedDict()
 
     @property
@@ -228,10 +228,18 @@ class listeningEvent:
         return effective_proxy
 
     def _is_current_client(self, client: mqtt.Client) -> bool:
-        with self._client_lock:
-            return self.mqtt is None or self.mqtt is client
+        with self._receive_lock:
+            if self.mqtt is not None:
+                return self.mqtt is client
+            # Allow standalone callbacks before startup, but ignore a retired
+            # client during reconnect backoff and after the listener stops.
+            return not self._run_lock.locked() and not self._stop_event.is_set()
+
+    def _accepts_message(self, client: mqtt.Client) -> bool:
+        return not self._stop_event.is_set() and self._is_current_client(client)
 
     def _remember_message(self, body: dict[str, Any]) -> bool:
+        """Gọi khi giữ _receive_lock để ghi nhận và chuyển tin trong cùng phiên."""
         message_id = body.get("messageID")
         if not isinstance(message_id, str) or not message_id or len(message_id) > 1024:
             return True
@@ -240,17 +248,16 @@ class listeningEvent:
             return True
         key = (thread_id, message_id)
         now = time.monotonic()
-        with self._dedupe_lock:
-            while self._recent_messages:
-                first = next(iter(self._recent_messages))
-                if now - self._recent_messages[first] < _MESSAGE_DEDUPE_TTL_SECONDS:
-                    break
-                self._recent_messages.popitem(last=False)
-            if key in self._recent_messages:
-                return False
-            self._recent_messages[key] = now
-            while len(self._recent_messages) > _MESSAGE_DEDUPE_MAXSIZE:
-                self._recent_messages.popitem(last=False)
+        while self._recent_messages:
+            first = next(iter(self._recent_messages))
+            if now - self._recent_messages[first] < _MESSAGE_DEDUPE_TTL_SECONDS:
+                break
+            self._recent_messages.popitem(last=False)
+        if key in self._recent_messages:
+            return False
+        self._recent_messages[key] = now
+        while len(self._recent_messages) > _MESSAGE_DEDUPE_MAXSIZE:
+            self._recent_messages.popitem(last=False)
         return True
 
     @staticmethod
@@ -346,8 +353,7 @@ class listeningEvent:
             self._receive_generation += 1
             for cancelled in self._pending_starts:
                 cancelled.set()
-            with self._client_lock:
-                client = self.mqtt
+            client = self.mqtt
         self._wake_message_waiters()
         return client
 
@@ -586,7 +592,7 @@ class listeningEvent:
             self._connection_tracker.update("connected")
 
     def _on_message(self, client: mqtt.Client, userdata: Any, msg: Any) -> None:
-        if self._stop_event.is_set() or not self._is_current_client(client):
+        if not self._accepts_message(client):
             return
         try:
             payload = json.loads(msg.payload.decode("utf-8"))
@@ -610,25 +616,42 @@ class listeningEvent:
 
         for delta in deltas or []:
             body = self._body_from_delta(delta)
-            if body is not None and self._remember_message(body):
-                self._publish_body_results(body)
+            # Không giữ khóa khi đọc delta. Kiểm tra lại trước khi ghi vào
+            # bộ nhớ chống trùng và queue vì disconnect có thể vừa hoàn tất.
+            with self._receive_lock:
+                if not self._accepts_message(client):
+                    return
+                if body is not None and self._remember_message(body):
+                    self._publish_body_results(body)
 
-        if sync_token is not None:
-            self._set_last_seq_id(
-                payload.get("lastIssuedSeqId", payload["firstDeltaSeqId"]),
-                "MQTT first/last seq_id",
-                sync_token=sync_token,
-            )
-        elif "lastIssuedSeqId" in payload:
-            self._set_last_seq_id(payload["lastIssuedSeqId"], "MQTT lastIssuedSeqId")
+        with self._receive_lock:
+            if not self._accepts_message(client):
+                return
+            if sync_token is not None:
+                self._set_last_seq_id(
+                    payload.get("lastIssuedSeqId", payload["firstDeltaSeqId"]),
+                    "MQTT first/last seq_id",
+                    sync_token=sync_token,
+                )
+            elif "lastIssuedSeqId" in payload:
+                self._set_last_seq_id(
+                    payload["lastIssuedSeqId"], "MQTT lastIssuedSeqId"
+                )
 
         if "errorCode" not in payload:
             return
         error = payload["errorCode"]
         is_overflow = error == 100 or str(error).upper() == "ERROR_QUEUE_OVERFLOW"
-        if is_overflow and self.retry_count < self.max_retries:
-            self.retry_count += 1
-            self.syncToken = None
+        with self._receive_lock:
+            if not self._accepts_message(client):
+                return
+            retry = is_overflow and self.retry_count < self.max_retries
+            if retry:
+                with self._sequence_lock:
+                    self.retry_count += 1
+                    self.syncToken = None
+        if retry:
+            # Có thể cần gọi GraphQL để lấy sequence mới. Không giữ khóa khi chờ.
             self._publish_pending_queue(client)
             return
 
@@ -749,7 +772,7 @@ class listeningEvent:
                 try:
                     self._prepare_mqtt_transport()
                     client = self._build_client()
-                    with self._client_lock:
+                    with self._receive_lock:
                         self.mqtt = client
                     if self._stop_event.is_set():
                         break
@@ -772,7 +795,7 @@ class listeningEvent:
                             client.disconnect()
                         except (OSError, ValueError):
                             _safe_print("MQTT cleanup failed (details hidden).")
-                    with self._client_lock:
+                    with self._receive_lock:
                         if self.mqtt is client:
                             self.mqtt = None
                 if self._stop_event.is_set():

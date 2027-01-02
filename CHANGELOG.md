@@ -26,6 +26,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
   ghi đã dừng, lệnh mới báo lỗi ngay thay vì chờ hết thời gian phản hồi.
 - `aconnect()` của sender E2EE nhận lệnh hủy đã xếp hàng ngay cả khi
   handshake kết thúc trước khi event loop kịp chờ kết quả.
+- Listener MQTT bỏ qua callback đến muộn từ client cũ. Tin đang giải mã khi
+  listener dừng không còn lọt vào hàng đợi hoặc ghi đè trạng thái đồng bộ.
 
 ## [2.4.3] - 2026-12-28
 

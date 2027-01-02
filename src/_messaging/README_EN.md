@@ -431,6 +431,11 @@ MQTT replaces `syncToken` and resets the retry count only when the accompanying
 sequence is valid and at least as recent as the stored value. The listener
 still delivers valid messages in a packet with a stale or malformed sequence.
 
+During reconnect, the listener ignores late callbacks from the old client.
+If you call `disconnect()` while the listener is decoding a message, it
+discards that message and leaves the sync position unchanged. You can still
+read messages that were already in the queue.
+
 Normalized event:
 
 ```python
