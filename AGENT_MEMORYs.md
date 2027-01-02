@@ -1,5 +1,11 @@
 # Agent Memories
 
+## 2027-01-03 - Đã công bố 2.4.4 trên GitHub và PyPI
+
+- Đã push mã gói ở `abdb267` và kiểm tra cả 93 file trên remote, gồm 83 file trong `src/fbchat_v2`, trước khi công khai [GitHub Release v2.4.4](https://github.com/m008v/fbchat-v2/releases/tag/v2.4.4) lúc 00:24:39 giờ Việt Nam. Bản Latest có chín file. Tải ẩn danh cả chín file đều khớp bản đã xác minh.
+- [PyPI 2.4.4](https://pypi.org/project/fbchat-v2/2.4.4/) nhận wheel lúc 00:25:09 và sdist lúc 00:25:11 cùng ngày. Đã kiểm tra Project JSON, Version JSON và Simple API. Cả hai file tải lại khớp từng byte với GitHub. SHA-256 wheel là `e71739ad020d2d5311183260647824fcde7e6a6436626041f10ecdd7d3a040f2`, sdist là `2889ac0ba2f642fc1eed272892afaaa2dfa0d6c9d4e8980f4012f8b2ce05369c`.
+- Cài riêng wheel và sdist từ PyPI trong hai môi trường Python 3.11 với bốn extra. Mỗi môi trường qua pip check, kiểm tra distribution, 83 file, năm checksum, CLI 2.4.4, cài bridge macOS ARM64 từ cache rỗng, smoke RPC và dùng lại cache. Mỗi bản cài đạt 17 test đóng gói và 695 ca chức năng chọn lọc với `-W error`. Không dùng tài khoản Facebook thật.
+
 ## 2027-01-03 - Đồng bộ bản 2.4.4 từ GitHub Draft Release
 
 - Nhánh `pypi` nhận đủ 83 file package, README Việt và Anh, CHANGELOG và LICENSE từ sdist của bản nháp 507869524. Giữ cấu hình build riêng. Cập nhật phiên bản, năm checksum và danh sách module bridge trong test đóng gói.
