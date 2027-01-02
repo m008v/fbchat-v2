@@ -81,7 +81,9 @@ class _ConnectAttempt:
     info: dict[str, Any] = field(default_factory=dict)
 
 
-def _resolve_device_path(device_path: str | None) -> str | None:
+def _resolve_device_path(
+    device_path: str | None,
+) -> str | None:  # Chuẩn hóa đường dẫn và tạo thư mục thiết bị.
     if not device_path:
         return None
     path = Path(device_path).expanduser()
@@ -93,7 +95,7 @@ def _resolve_device_path(device_path: str | None) -> str | None:
 
 def normalize_chat_jid(
     target: str | int, *, default_server: str = E2EE_MESSENGER_SERVER
-) -> str:
+) -> str:  # Chuẩn hóa ID hoặc JID thành địa chỉ chat.
     """Chuẩn hoá Facebook user ID hoặc JID thành Messenger E2EE chat JID.
 
     Messenger E2EE events trả về ``chatJid`` dạng ``<facebook_id>@msgr``.
@@ -121,7 +123,7 @@ def normalize_chat_jid(
     return f"{target_str}@{server}"
 
 
-def chat_jid_from_user_id(user_id: str | int) -> str:
+def chat_jid_from_user_id(user_id: str | int) -> str:  # Đổi ID Facebook thành JID.
     """Alias rõ nghĩa cho ``normalize_chat_jid(user_id)``."""
     return normalize_chat_jid(user_id)
 
@@ -165,7 +167,7 @@ class api:
         e2ee_memory_only: bool = True,
         binary_path: Optional[str] = None,
         proxy: Optional[str] = None,
-    ) -> None:
+    ) -> None:  # Chọn dùng chung listener hoặc mở bridge riêng.
 
         if listener is None and dataFB is None:
             raise ValueError(
@@ -206,7 +208,7 @@ class api:
 
     # ------------------------------------------------------------------
     @property
-    def bridge(self) -> _BridgeProcess:
+    def bridge(self) -> _BridgeProcess:  # Lấy bridge của listener hoặc của bên gửi.
         """Lấy bridge đang dùng (của listener hoặc của chính sender)."""
         if self._listener is not None:
             br = self._listener._bridge
@@ -226,13 +228,15 @@ class api:
 
     def _resolve_standalone_proxy(
         self,
-    ) -> tuple[str | None, AccountTransport | None]:
+    ) -> tuple[str | None, AccountTransport | None]:  # Chọn proxy cho bridge riêng.
         transport = current_account_transport() or self._account_transport
         effective_proxy = resolve_account_proxy(self._proxy, transport=transport)
         return effective_proxy, transport
 
     # ------------------------------------------------------------------
-    def _begin_connect(self, enable_e2ee: bool) -> _ConnectAttempt | None:
+    def _begin_connect(
+        self, enable_e2ee: bool
+    ) -> _ConnectAttempt | None:  # Ngăn hai lượt kết nối chạy cùng lúc.
         if self._listener is not None:
             raise RuntimeError("connect() chỉ dùng cho standalone mode.")
         with self._lifecycle_lock:
@@ -248,7 +252,9 @@ class api:
             self._connecting = _ConnectAttempt(enable_e2ee)
             return self._connecting
 
-    def _connect_blocking(self, attempt: _ConnectAttempt, timeout: float) -> None:
+    def _connect_blocking(
+        self, attempt: _ConnectAttempt, timeout: float
+    ) -> None:  # Mở bridge và thu dọn nếu kết nối lỗi.
         try:
             if not math.isfinite(timeout) or timeout <= 0:
                 raise ValueError("timeout phải là số hữu hạn lớn hơn 0.")
@@ -308,7 +314,9 @@ class api:
                     _logger.warning("Không đóng được bridge sau lỗi kết nối sender.")
             raise
 
-    def _publish_connection(self, attempt: _ConnectAttempt) -> dict[str, Any]:
+    def _publish_connection(
+        self, attempt: _ConnectAttempt
+    ) -> dict[str, Any]:  # Chỉ nhận bridge của lượt kết nối còn hiệu lực.
         # Chỉ caller được công bố kết nối sau khi đã nhận kết quả từ worker.
         with self._lifecycle_lock:
             if self._connecting is not attempt or attempt.bridge is None:
@@ -321,7 +329,7 @@ class api:
 
     def connect(
         self, *, enable_e2ee: bool = True, timeout: float = 120.0
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Chờ các kênh của bridge riêng sẵn sàng.
         """Khởi động bridge riêng và chờ các kênh được yêu cầu sẵn sàng."""
         attempt = self._begin_connect(enable_e2ee)
         if attempt is None:
@@ -331,7 +339,7 @@ class api:
 
     async def aconnect(
         self, *, enable_e2ee: bool = True, timeout: float = 120.0
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Kết nối bất đồng bộ và đóng bridge nếu bị hủy.
         """Khi bị hủy, đóng đúng bridge của lượt này và đợi worker thoát."""
         attempt = self._begin_connect(enable_e2ee)
         if attempt is None:
@@ -365,7 +373,7 @@ class api:
         replyMessage: str = "",
         replySenderJid: str | int = "",
         timeout: float = 180.0,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tin E2EE và ghi nhận trạng thái giao tin.
         """Gửi 1 tin nhắn E2EE text.
 
         :param chat_jid: JID đích, ví dụ Messenger JID
@@ -478,7 +486,7 @@ class api:
         replyMessage: str = "",
         replySenderJid: str | int = "",
         timeout: float = 180.0,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tin E2EE trên luồng riêng.
         """Gửi 1 tin nhắn E2EE text bất đồng bộ mà không chặn event loop."""
         return await asyncio.to_thread(
             self.send,
@@ -497,7 +505,7 @@ class api:
         replyMessage: str = "",
         replySenderJid: str | int = "",
         timeout: float = 180.0,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tin E2EE đến ID Facebook.
         """Gửi chủ động tới Facebook numeric ID.
 
         ``user_id="100012345678"`` sẽ được chuyển thành
@@ -518,7 +526,7 @@ class api:
         replyMessage: str = "",
         replySenderJid: str | int = "",
         timeout: float = 180.0,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi bất đồng bộ theo ID người dùng.
         """Phiên bản bất đồng bộ của ``send_to_user``."""
         return await asyncio.to_thread(
             self.send_to_user,
@@ -532,7 +540,7 @@ class api:
     # ------------------------------------------------------------------
     def reply(
         self, evt_data: dict, contentSend: str, timeout: float = 180.0
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Trả lời đúng tin và người gửi trong sự kiện.
         """Helper: reply trực tiếp từ ``data`` của event ``e2eeMessage``.
 
         ::
@@ -552,14 +560,14 @@ class api:
 
     async def areply(
         self, evt_data: dict, contentSend: str, timeout: float = 180.0
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Trả lời sự kiện E2EE trên luồng riêng.
         """Phiên bản bất đồng bộ của ``reply``."""
         return await asyncio.to_thread(self.reply, evt_data, contentSend, timeout)
 
     # ------------------------------------------------------------------
     def _detach_bridge(
         self, attempt: _ConnectAttempt | None = None
-    ) -> _BridgeProcess | None:
+    ) -> _BridgeProcess | None:  # Tách bridge riêng và xóa trạng thái kết nối.
         if not self._owns_bridge:
             return None
         with self._lifecycle_lock:
@@ -573,13 +581,13 @@ class api:
             self._e2ee_connected = False
             return bridge
 
-    def close(self) -> None:
+    def close(self) -> None:  # Chỉ đóng bridge do bên gửi quản lý.
         """Đóng bridge nếu sender tự sở hữu (standalone mode)."""
         bridge = self._detach_bridge()
         if bridge is not None:
             bridge.close()
 
-    async def aclose(self) -> None:
+    async def aclose(self) -> None:  # Chờ đóng bridge xong kể cả khi bị hủy.
         """Tách bridge hiện tại rồi chờ đóng xong, kể cả khi bị hủy nhiều lần."""
         bridge = self._detach_bridge()
         if bridge is None:
@@ -591,18 +599,20 @@ class api:
             await finish_listener_worker(worker, None)
             raise
 
-    def __enter__(self) -> "api":
+    def __enter__(self) -> "api":  # Kết nối bridge riêng khi vào khối with.
         if self._owns_bridge:
             self.connect()
         return self
 
-    def __exit__(self, exc_type, exc, tb) -> None:
+    def __exit__(self, exc_type, exc, tb) -> None:  # Đóng bridge riêng khi thoát with.
         self.close()
 
-    async def __aenter__(self) -> "api":
+    async def __aenter__(self) -> "api":  # Chờ kết nối trước khi vào khối async with.
         if self._owns_bridge:
             await self.aconnect()
         return self
 
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+    async def __aexit__(
+        self, exc_type: Any, exc: Any, tb: Any
+    ) -> None:  # Chờ đóng bridge khi rời khối async with.
         await self.aclose()

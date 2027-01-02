@@ -54,15 +54,15 @@ CONFIG_PATH = HERE / "config.json"
 PROJECT_ROOT = HERE.parent
 
 
-def ts() -> str:
+def ts() -> str:  # Định dạng giờ hiện tại cho nhật ký gửi tin.
     return datetime.now().strftime("%H:%M:%S")
 
 
-def log(tag: str, message: str) -> None:
+def log(tag: str, message: str) -> None:  # In thông báo kèm thời gian và nhãn.
     safe_print(f"[{ts()}] [{tag}] {message}")
 
 
-def load_cookie() -> str:
+def load_cookie() -> str:  # Lấy cookie từ môi trường hoặc tệp cấu hình.
     cookie = os.getenv("FBCHAT_COOKIE", "").strip()
     if cookie:
         return cookie
@@ -80,7 +80,7 @@ def load_cookie() -> str:
     return cookie
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:  # Đặt tùy chọn CLI để gửi thử tin.
     parser = argparse.ArgumentParser(
         description="Test gửi tin nhắn Messenger E2EE qua _send_e2ee.py",
     )
@@ -145,11 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def print_json(data: dict[str, Any]) -> None:
+def print_json(data: dict[str, Any]) -> None:  # In kết quả JSON có thụt lề.
     safe_print(json.dumps(data, ensure_ascii=False, indent=2, default=str))
 
 
-def prompt_required(label: str) -> str:
+def prompt_required(label: str) -> str:  # Hỏi lại đến khi có giá trị.
     while True:
         value = input(label).strip()
         if value:
@@ -157,7 +157,9 @@ def prompt_required(label: str) -> str:
         safe_print("Giá trị không được để trống.")
 
 
-def resolve_device_path(device_path: str | None) -> str | None:
+def resolve_device_path(
+    device_path: str | None,
+) -> str | None:  # Chuẩn bị đường dẫn lưu thiết bị E2EE.
     if not device_path:
         return None
     path = Path(device_path).expanduser()
@@ -167,7 +169,7 @@ def resolve_device_path(device_path: str | None) -> str | None:
     return str(path.resolve())
 
 
-def main() -> int:
+def main() -> int:  # Kiểm tra JID hoặc gửi thử tin E2EE.
     configure_utf8_console()
     args = build_parser().parse_args()
 

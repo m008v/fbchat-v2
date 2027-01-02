@@ -47,13 +47,15 @@ THEME_VERSION_ID = "24631415369801570"
 _DEFAULT_TIMEOUT = 20
 
 
-def _asset_uri(asset: object) -> str | None:
+def _asset_uri(asset: object) -> str | None:  # Lấy URI ảnh từ dữ liệu chủ đề.
     image = asset.get("image") if isinstance(asset, dict) else None
     uri = image.get("uri") if isinstance(image, dict) else None
     return uri if isinstance(uri, str) else None
 
 
-def _normalize_theme(themeData: dict[str, Any]) -> dict[str, Any] | None:
+def _normalize_theme(
+    themeData: dict[str, Any],
+) -> dict[str, Any] | None:  # Chuẩn hóa chủ đề có ID hợp lệ.
     theme_id = themeData.get("id")
     if not isinstance(theme_id, (str, int)) or isinstance(theme_id, bool):
         return None
@@ -94,7 +96,9 @@ def _normalize_theme(themeData: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _parse_theme_list(response: dict[str, Any]) -> dict[str, Any]:
+def _parse_theme_list(
+    response: dict[str, Any],
+) -> dict[str, Any]:  # Phân biệt danh sách rỗng với phản hồi lỗi.
     failure = graphql_error(response)
     if failure is not None:
         return failure
@@ -115,7 +119,7 @@ def _parse_theme_list(response: dict[str, Any]) -> dict[str, Any]:
 
 def _listThemes_blocking(
     dataFB: dict[str, Any], *, proxy: str | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tải đồng bộ danh sách chủ đề.
     response = post_graphql_blocking(
         dataFB,
         THEME_LIST_FRIENDLY_NAME,
@@ -127,7 +131,9 @@ def _listThemes_blocking(
     return _parse_theme_list(response)
 
 
-def _match_theme(themes: list[dict[str, Any]], themeName: str) -> dict[str, Any] | None:
+def _match_theme(
+    themes: list[dict[str, Any]], themeName: str
+) -> dict[str, Any] | None:  # Ưu tiên ID, tên đầy đủ rồi một phần tên.
     normalized = str(themeName).strip().lower()
     if not normalized:
         return None
@@ -162,7 +168,7 @@ def _match_theme(themes: list[dict[str, Any]], themeName: str) -> dict[str, Any]
 
 def _findTheme_blocking(
     dataFB: dict[str, Any], themeName: str, *, proxy: str | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tìm chủ đề theo ID hoặc tên ở chế độ đồng bộ.
     listed = (
         _listThemes_blocking(dataFB, proxy=proxy)
         if proxy is not None
@@ -192,7 +198,7 @@ def _theme_query(
     queueName: str,
     taskID: int,
     payload: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đóng gói tác vụ đổi chủ đề theo hàng đợi.
     queryPayload = {
         "thread_key": str(threadID),
         "theme_fbid": str(themeID),
@@ -210,7 +216,9 @@ def _theme_query(
     }
 
 
-def _build_theme_contexts(threadID: str, themeID: str) -> list[dict[str, Any]]:
+def _build_theme_contexts(
+    threadID: str, themeID: str
+) -> list[dict[str, Any]]:  # Tạo bốn yêu cầu LS cho cùng một chủ đề.
     tasks = [
         ("1013", "ai_generated_theme", {}),
         ("1037", "msgr_custom_thread_theme", {}),
@@ -239,7 +247,7 @@ def _changeTheme_blocking(
     timeout: int = _DEFAULT_TIMEOUT,
     *,
     proxy: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gửi yêu cầu đổi chủ đề qua MQTT đồng bộ.
     if not threadID:
         return _error_response("threadID is required.")
     if not themeName:
@@ -292,7 +300,7 @@ def _changeTheme_blocking(
 
 async def listThemes(
     dataFB: dict[str, Any], *, proxy: str | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Lấy danh sách chủ đề Messenger hiện có.
     response = await post_graphql(
         dataFB,
         THEME_LIST_FRIENDLY_NAME,
@@ -306,7 +314,7 @@ async def listThemes(
 
 async def findTheme(
     dataFB: dict[str, Any], themeName: str, *, proxy: str | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tra chủ đề theo ID hoặc tên.
     if not themeName:
         return _error_response("themeName cannot be empty.")
 
@@ -338,7 +346,7 @@ async def changeTheme(
     timeout: int = _DEFAULT_TIMEOUT,
     *,
     proxy: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gửi yêu cầu đổi chủ đề ngoài vòng lặp sự kiện.
     if not threadID:
         return _error_response("threadID is required.")
     if not themeName:
@@ -395,7 +403,7 @@ async def func(
     themeName: str | None = None,
     action: str = "set",
     **kwargs: Any,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chọn thao tác liệt kê, tìm hoặc đổi chủ đề.
     action = (action or "set").lower()
     proxy = kwargs.get("proxy")
     if str(threadID or "").strip().lower() == "list" and themeName is None:

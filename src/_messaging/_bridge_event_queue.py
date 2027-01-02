@@ -11,12 +11,12 @@ from _messaging._bridge_errors import _BRIDGE_STATE_EVENT
 _UNCHANGED = object()
 
 
-def _ready_flag(value: object) -> bool | None:
+def _ready_flag(value: object) -> bool | None:  # Giữ cờ cũ khi nhận giá trị nội bộ.
     """Chỉ sentinel nội bộ được giữ cờ cũ. Dữ liệu sai kiểu luôn tắt cờ."""
     return None if value is _UNCHANGED else value is True
 
 
-def _recovery_marker(event: dict[str, Any]) -> bool | None:
+def _recovery_marker(event: dict[str, Any]) -> bool | None:  # Đọc cờ phục hồi nội bộ.
     if event.get("type") == _BRIDGE_STATE_EVENT:
         marker = (event.get("data") or {}).get("generationRecovering")
         if type(marker) is bool:
@@ -25,11 +25,11 @@ def _recovery_marker(event: dict[str, Any]) -> bool | None:
 
 
 class _BridgeEventQueue(queue.Queue[dict[str, Any]]):
-    def __init__(self, maxsize: int) -> None:
+    def __init__(self, maxsize: int) -> None:  # Khởi tạo hàng đợi và bộ đệm trạng thái.
         super().__init__(maxsize)
         self._pending_state: dict[str, Any] | None = None
 
-    def put_latest(self, event: dict[str, Any]) -> bool:
+    def put_latest(self, event: dict[str, Any]) -> bool:  # Bỏ sự kiện cũ nhất khi đầy.
         """Trả về True chỉ khi thực sự loại một event khỏi queue."""
         try:
             self.put_nowait(event)
@@ -49,7 +49,9 @@ class _BridgeEventQueue(queue.Queue[dict[str, Any]]):
                 self.not_empty.notify()
                 return dropped
 
-    def _remember_state(self, event: dict[str, Any]) -> None:
+    def _remember_state(
+        self, event: dict[str, Any]
+    ) -> None:  # Gộp trạng thái từ các sự kiện bị loại.
         """Gộp trạng thái của phần đầu FIFO đã mất, dưới mutex của Queue."""
         kind = event.get("type")
         data = event.get("data") or {}
@@ -77,7 +79,9 @@ class _BridgeEventQueue(queue.Queue[dict[str, Any]]):
             )
             self._pending_state = pending
 
-    def get_for_listener(self, timeout: float) -> dict[str, Any]:
+    def get_for_listener(
+        self, timeout: float
+    ) -> dict[str, Any]:  # Trả trạng thái đã gộp trước sự kiện mới.
         """Áp dụng trạng thái bị loại trước các event còn lại, đúng thứ tự FIFO."""
         with self.not_empty:
             if not self.not_empty.wait_for(

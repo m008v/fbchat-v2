@@ -57,11 +57,11 @@ class BridgeChecksumMismatch(BridgeBinaryError):
     """Đã đọc được binary và SHA-256 tin cậy nhưng chúng không khớp."""
 
 
-def _ns_or_self(_ns: Any) -> Any:
+def _ns_or_self(_ns: Any) -> Any:  # Dùng module hiện tại nếu thiếu namespace.
     return _ns if _ns is not None else sys.modules[__name__]
 
 
-def _checkout_root(module_file: str | Path | None = None) -> Path:
+def _checkout_root(module_file: str | Path | None = None) -> Path:  # Tìm gốc dự án.
     """Trả về thư mục gốc checkout tương ứng với vị trí package."""
     anchor = Path(module_file or __file__).resolve()
     return anchor.parents[2]
@@ -69,7 +69,7 @@ def _checkout_root(module_file: str | Path | None = None) -> Path:
 
 def _call_ns(
     ns: Any, override_name: str, fallback: Any, *args: Any, **kwargs: Any
-) -> Any:
+) -> Any:  # Truyền namespace khi gọi hàm dự phòng.
     fn = getattr(ns, override_name, None)
     if fn is not None:
         return fn(*args, **kwargs)
@@ -78,14 +78,14 @@ def _call_ns(
 
 def _call_plain(
     ns: Any, override_name: str, fallback: Any, *args: Any, **kwargs: Any
-) -> Any:
+) -> Any:  # Gọi hàm đã chọn mà không truyền namespace.
     fn = getattr(ns, override_name, None)
     if fn is not None:
         return fn(*args, **kwargs)
     return fallback(*args, **kwargs)
 
 
-def binary_name() -> str:
+def binary_name() -> str:  # Chọn tên tệp bridge theo hệ điều hành.
     """Tên file thực thi của bridge trên nền tảng hiện tại."""
     return (
         "fbchat-bridge-e2ee.exe"
@@ -94,13 +94,13 @@ def binary_name() -> str:
     )
 
 
-def is_source_checkout(*, _ns: Any = None) -> bool:
+def is_source_checkout(*, _ns: Any = None) -> bool:  # Tìm pyproject.toml ở gốc dự án.
     """Kiểm tra module đang chạy từ source checkout có pyproject.toml hay không."""
     ns = _ns_or_self(_ns)
     return (_checkout_root(getattr(ns, "__file__", None)) / "pyproject.toml").is_file()
 
 
-def expected_package_version(*, _ns: Any = None) -> str:
+def expected_package_version(*, _ns: Any = None) -> str:  # Ưu tiên phiên bản từ dự án.
     """Resolve version from the checkout instead of stale installed metadata."""
     ns = _ns_or_self(_ns)
     if _call_ns(ns, "_is_source_checkout", is_source_checkout):
@@ -116,7 +116,7 @@ def expected_package_version(*, _ns: Any = None) -> str:
     return str(getattr(ns, "_PACKAGE_VERSION", _PACKAGE_VERSION))
 
 
-def expected_bridge_version(*, _ns: Any = None) -> str:
+def expected_bridge_version(*, _ns: Any = None) -> str:  # Ưu tiên bản bridge đã ghim.
     """Phiên bản bridge kỳ vọng theo metadata phát hành hoặc checkout."""
     ns = _ns_or_self(_ns)
     release_ver = getattr(ns, "BRIDGE_RELEASE_VERSION", BRIDGE_RELEASE_VERSION)
@@ -125,7 +125,7 @@ def expected_bridge_version(*, _ns: Any = None) -> str:
     return str(_call_ns(ns, "_expected_package_version", expected_package_version))
 
 
-def bridge_cache_path(*, _ns: Any = None) -> Path:
+def bridge_cache_path(*, _ns: Any = None) -> Path:  # Tách cache theo phiên bản gói.
     """Đường dẫn cache người dùng cho binary bridge theo từng phiên bản."""
     ns = _ns_or_self(_ns)
     version = _call_ns(ns, "_expected_package_version", expected_package_version)
@@ -139,7 +139,7 @@ def bridge_cache_path(*, _ns: Any = None) -> Path:
     return cache_root / "fbchat-v2" / "bridge" / f"v{version}" / bname
 
 
-def default_binary_path(*, _ns: Any = None) -> Path:
+def default_binary_path(*, _ns: Any = None) -> Path:  # Chọn đường dẫn build hoặc cache.
     """Đường dẫn binary mặc định (build/ trong checkout hoặc thư mục cache)."""
     ns = _ns_or_self(_ns)
     if _call_ns(ns, "_is_source_checkout", is_source_checkout):
@@ -148,7 +148,9 @@ def default_binary_path(*, _ns: Any = None) -> Path:
     return Path(_call_ns(ns, "_bridge_cache_path", bridge_cache_path))
 
 
-def bridge_binary_for_use(*, _ns: Any = None) -> tuple[Path, str]:
+def bridge_binary_for_use(
+    *, _ns: Any = None
+) -> tuple[Path, str]:  # Chọn tệp bridge và xác định nguồn.
     """Xác định ứng viên binary và nguồn ('override', 'source' hoặc 'cache')."""
     ns = _ns_or_self(_ns)
     override = os.environ.get("FBCHAT_E2EE_BIN")
@@ -162,7 +164,7 @@ def bridge_binary_for_use(*, _ns: Any = None) -> tuple[Path, str]:
     return candidate, "cache"
 
 
-def source_bridge_inputs(*, _ns: Any = None) -> list[Path]:
+def source_bridge_inputs(*, _ns: Any = None) -> list[Path]:  # Liệt kê tệp để dựng Go.
     """Liệt kê source/asset có thể làm thay đổi bridge được build."""
     ns = _ns_or_self(_ns)
     bridge_root = _checkout_root(getattr(ns, "__file__", None)) / "bridge-e2ee"
@@ -180,7 +182,9 @@ def source_bridge_inputs(*, _ns: Any = None) -> list[Path]:
     return sorted(inputs)
 
 
-def source_bridge_is_stale(binary: Path, *, _ns: Any = None) -> bool:
+def source_bridge_is_stale(
+    binary: Path, *, _ns: Any = None
+) -> bool:  # Phát hiện bridge cần dựng lại.
     """So mtime để chặn source checkout vô tình chạy build cũ."""
     ns = _ns_or_self(_ns)
     binary_mtime = binary.stat().st_mtime_ns
@@ -197,7 +201,7 @@ def source_bridge_is_stale(binary: Path, *, _ns: Any = None) -> bool:
     return False
 
 
-def normalize_bridge_digest(value: str) -> str:
+def normalize_bridge_digest(value: str) -> str:  # Chuẩn hóa SHA-256 về hex chữ thường.
     """Chuẩn hóa chuỗi SHA-256 64 ký tự hex cho binary bridge."""
     expected_sha256 = value.strip().lower().removeprefix("sha256:")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
@@ -210,7 +214,7 @@ def normalize_bridge_digest(value: str) -> str:
 
 def release_version_and_digest(
     binary_name_val: str, *, _ns: Any = None
-) -> tuple[str, str]:
+) -> tuple[str, str]:  # Lấy phiên bản và SHA-256 tin cậy của bridge.
     """Lấy phiên bản phát hành và SHA-256 tin cậy cho asset nền tảng."""
     ns = _ns_or_self(_ns)
     release_ver = getattr(ns, "BRIDGE_RELEASE_VERSION", BRIDGE_RELEASE_VERSION)
@@ -238,7 +242,7 @@ def release_version_and_digest(
     return release_version, expected_sha256
 
 
-def validate_https_download_url(url: str) -> None:
+def validate_https_download_url(url: str) -> None:  # Chỉ nhận URL HTTPS GitHub tin cậy.
     """Chặn mọi URL tải xuống không dùng HTTPS hoặc nằm ngoài host GitHub tin cậy."""
     parsed_url = urlparse(url)
     hostname = (parsed_url.hostname or "").lower()
@@ -256,7 +260,7 @@ def validate_https_download_url(url: str) -> None:
         raise RuntimeError("Release trả về URL tải bridge không hợp lệ.")
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path) -> str:  # Tính SHA-256 của tệp bridge tối đa 200 MiB.
     """Tính SHA-256 của file binary trong giới hạn kích thước cho phép."""
     digest = hashlib.sha256()
     total = 0
@@ -271,7 +275,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def platform_bridge_asset() -> tuple[str, str]:
+def platform_bridge_asset() -> tuple[str, str]:  # Chọn bridge theo hệ điều hành và CPU.
     """Suy ra tên asset release và tên hệ điều hành Go (`goos`)."""
     system = platform.system().lower()
     machine = platform.machine().strip().lower()
@@ -298,7 +302,7 @@ def platform_bridge_asset() -> tuple[str, str]:
     return asset_name, goos
 
 
-def _configured_digest(ns: Any) -> str | None:
+def _configured_digest(ns: Any) -> str | None:  # Đọc SHA-256 từ biến môi trường nếu có.
     configured = os.environ.get("FBCHAT_E2EE_SHA256")
     if not configured:
         return None
@@ -307,7 +311,7 @@ def _configured_digest(ns: Any) -> str | None:
     )
 
 
-def _managed_digest(ns: Any) -> str:
+def _managed_digest(ns: Any) -> str:  # Lấy SHA-256 của bản bridge cho máy hiện tại.
     bname, _ = _call_plain(ns, "_platform_bridge_asset", platform_bridge_asset)
     _, digest = _call_ns(
         ns, "_release_version_and_digest", release_version_and_digest, bname
@@ -315,7 +319,9 @@ def _managed_digest(ns: Any) -> str:
     return digest
 
 
-def _check_digest(path: Path, expected_sha256: str, ns: Any) -> None:
+def _check_digest(
+    path: Path, expected_sha256: str, ns: Any
+) -> None:  # Đối chiếu SHA-256 của tệp bridge.
     actual_sha256 = _call_plain(ns, "_sha256_file", sha256_file, path)
     if not hmac.compare_digest(actual_sha256, expected_sha256):
         raise BridgeChecksumMismatch(
@@ -325,14 +331,14 @@ def _check_digest(path: Path, expected_sha256: str, ns: Any) -> None:
 
 def verify_bridge_checksum(
     path: Path, *, explicit_binary: bool = False, _ns: Any = None
-) -> None:
+) -> None:  # Chọn mã băm tin cậy để kiểm tra bridge.
     """Đối chiếu SHA-256 file binary với checksum tin cậy."""
     ns = _ns_or_self(_ns)
     configured = _configured_digest(ns) if explicit_binary else None
     _check_digest(path, configured or _managed_digest(ns), ns)
 
 
-def _is_managed_cache(path: Path, ns: Any) -> bool:
+def _is_managed_cache(path: Path, ns: Any) -> bool:  # Kiểm tra tệp có trỏ vào cache.
     cache = _call_ns(ns, "_bridge_cache_path", bridge_cache_path).absolute()
     if path == cache:
         return True
@@ -344,7 +350,7 @@ def _is_managed_cache(path: Path, ns: Any) -> bool:
 
 def bridge_launch_verifier(
     path: Path, *, source: str | None = None, _ns: Any = None
-) -> Callable[[], None]:
+) -> Callable[[], None]:  # Tạo hàm xác minh bridge trước mỗi lần chạy.
     """Giữ nguồn và pin ban đầu, đọc lại đúng file trước mỗi lần chạy."""
     ns = _ns_or_self(_ns)
     path = path.absolute()
@@ -355,7 +361,7 @@ def bridge_launch_verifier(
         source = origin if path == candidate.absolute() else "override"
     expected = _managed_digest(ns) if source == "cache" else _configured_digest(ns)
 
-    def verify() -> None:
+    def verify() -> None:  # Kiểm tra độ mới và mã băm đã ghim nếu có.
         nonlocal expected
         try:
             if source == "source" and _call_ns(
@@ -388,7 +394,9 @@ def bridge_launch_verifier(
     return verify
 
 
-def verify_managed_binary(path: Path, *, _ns: Any = None) -> None:
+def verify_managed_binary(
+    path: Path, *, _ns: Any = None
+) -> None:  # Xác minh bridge và cấp quyền chạy trên POSIX.
     """Xác minh binary cache và chuẩn hóa quyền thực thi trên POSIX."""
     ns = _ns_or_self(_ns)
     override_fn = getattr(ns, "_verify_bridge_checksum", None)
@@ -402,7 +410,7 @@ def verify_managed_binary(path: Path, *, _ns: Any = None) -> None:
 
 def release_asset(
     assets: object, release_tag: str, name: str, *, _ns: Any = None
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None]:  # Chọn đúng một tệp thuộc bản phát hành đã ghim.
     """Tìm đúng 1 asset đã pin trên GitHub Release và kiểm tra URL tải xuống."""
     ns = _ns_or_self(_ns)
     if not isinstance(assets, list):
@@ -433,7 +441,7 @@ def release_asset(
 
 def verify_release_manifest(
     url: str, binary_name_val: str, expected_sha256: str, *, _ns: Any = None
-) -> None:
+) -> None:  # Đối chiếu SHA256SUMS với mã băm tin cậy.
     """Tải và kiểm tra file SHA256SUMS của release khớp checksum tin cậy."""
     ns = _ns_or_self(_ns)
     http_mod = getattr(ns, "httpx", httpx)
@@ -471,7 +479,7 @@ def verify_release_manifest(
 
 def download_bridge(
     target_path: Path, *, verify_manifest: bool = False, _ns: Any = None
-) -> None:
+) -> None:  # Xác minh bản tải về trước khi thay tệp bridge.
     """Tải bridge từ GitHub Release đã pin, đối chiếu SHA-256 và thay thế nguyên tử."""
     ns = _ns_or_self(_ns)
     http_mod = getattr(ns, "httpx", httpx)
@@ -606,7 +614,7 @@ def download_bridge(
             temporary_path.unlink(missing_ok=True)
 
 
-def resolve_binary(*, _ns: Any = None) -> Path:
+def resolve_binary(*, _ns: Any = None) -> Path:  # Tìm bridge hoặc tải lại nếu cần.
     """Tìm binary bridge hợp lệ; xác minh checksum/freshness hoặc tự tải bản tin cậy."""
     ns = _ns_or_self(_ns)
     candidate, source = _call_ns(ns, "_bridge_binary_for_use", bridge_binary_for_use)

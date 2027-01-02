@@ -38,7 +38,7 @@ _URL = "https://www.facebook.com/messaging/set_thread_name/"
 
 def _build_form(
     dataFB: dict[str, Any], threadID: str | int, newNameThread: str
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tạo yêu cầu đổi tên kèm ID tin nhắn.
     if not newNameThread.strip():
         raise ValueError("Tên cuộc trò chuyện không được để trống.")
     threading_id = gen_threading_id()
@@ -77,7 +77,7 @@ def _build_form(
     return data_form
 
 
-def _parse_result(payload: dict[str, Any]) -> dict[str, str]:
+def _parse_result(payload: dict[str, Any]) -> dict[str, str]:  # Đọc kết quả đổi tên.
     failure = messaging_failure(payload)
     if failure is None:
         return formatResults("success", "Thay đổi tên cuộc trò chuyện thành công.")
@@ -101,7 +101,7 @@ async def func(
     newNameThread: str,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, str]:
+) -> dict[str, str]:  # Đổi tên cuộc trò chuyện.
     payload = await post_form_json_async(
         _URL,
         _build_form(dataFB, threadID, newNameThread),

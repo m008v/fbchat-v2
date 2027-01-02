@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 
-def _private_acl_environment(path: Path) -> dict[str, str]:
+def _private_acl_environment(path: Path) -> dict[str, str]:  # Lập môi trường đặt ACL.
     """Tạo environment tối thiểu cho Windows PowerShell ACL script.
 
     PowerShell 7 thêm module path riêng vào ``PSModulePath``. Nếu chuyển nguyên
@@ -28,7 +28,7 @@ def _private_acl_environment(path: Path) -> dict[str, str]:
     return acl_env
 
 
-def set_private_file_permissions(path: Path) -> None:
+def set_private_file_permissions(path: Path) -> None:  # Giới hạn quyền truy cập tệp.
     """Giới hạn quyền đọc file cho user hiện tại và SYSTEM trên Windows."""
     if os.name != "nt":
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
@@ -126,7 +126,7 @@ foreach ($rule in $verified.Access) {
         )
 
 
-def _sync_directory(path: Path) -> None:
+def _sync_directory(path: Path) -> None:  # Đồng bộ thư mục xuống đĩa trên POSIX.
     if os.name == "nt":
         return
     directory_fd = os.open(path, os.O_RDONLY)
@@ -136,7 +136,9 @@ def _sync_directory(path: Path) -> None:
         os.close(directory_fd)
 
 
-def create_private_json_file(path: Path, template: dict[str, Any]) -> bool:
+def create_private_json_file(
+    path: Path, template: dict[str, Any]
+) -> bool:  # Tạo tệp JSON riêng tư nếu chưa tồn tại.
     """Tạo JSON atomic; trả ``False`` nếu process khác đã tạo trước."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(

@@ -35,7 +35,9 @@ class MQTTProxyConfigError(ValueError):
 class MQTTProxyError(OSError):
     """Lỗi thiết lập đường hầm proxy cho kết nối MQTT."""
 
-    def __init__(self, message: str, *, reason: str = "network") -> None:
+    def __init__(
+        self, message: str, *, reason: str = "network"
+    ) -> None:  # Gắn nguyên nhân vào lỗi kết nối proxy.
         super().__init__(message)
         self.reason = reason
 
@@ -51,16 +53,16 @@ class MQTTProxySpec:
     password: str | None = None
 
     @property
-    def redacted_url(self) -> str:
+    def redacted_url(self) -> str:  # Tạo URL proxy đã bỏ thông tin đăng nhập.
         host = f"[{self.host}]" if ":" in self.host else self.host
         return f"{self.scheme}://{host}:{self.port}"
 
 
-def _contains_control_chars(value: str) -> bool:
+def _contains_control_chars(value: str) -> bool:  # Phát hiện ký tự điều khiển ASCII.
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
-def parse_mqtt_proxy(proxy: str | None) -> MQTTProxySpec | None:
+def parse_mqtt_proxy(proxy: str | None) -> MQTTProxySpec | None:  # Đọc cấu hình proxy.
     """Chuẩn hóa và xác thực URL proxy cho MQTT WebSocket (fail-closed)."""
     normalized = normalize_proxy(proxy)
     if normalized is None:
@@ -108,7 +110,9 @@ def parse_mqtt_proxy(proxy: str | None) -> MQTTProxySpec | None:
     )
 
 
-def _validate_target(target_host: str, target_port: int) -> tuple[str, int]:
+def _validate_target(
+    target_host: str, target_port: int
+) -> tuple[str, int]:  # Kiểm tra địa chỉ và cổng đích MQTT.
     if not isinstance(target_host, str):
         raise MQTTProxyConfigError("Host đích MQTT không hợp lệ.")
     host = target_host.strip()
@@ -128,7 +132,9 @@ def _validate_target(target_host: str, target_port: int) -> tuple[str, int]:
     return host, target_port
 
 
-def _recv_exact(sock: socket.socket, size: int, *, proto: str) -> bytes:
+def _recv_exact(
+    sock: socket.socket, size: int, *, proto: str
+) -> bytes:  # Đọc đủ số byte hoặc báo proxy đóng sớm.
     buf = bytearray()
     while len(buf) < size:
         chunk = sock.recv(size - len(buf))
@@ -141,7 +147,7 @@ def _recv_exact(sock: socket.socket, size: int, *, proto: str) -> bytes:
     return bytes(buf)
 
 
-def _read_http_connect_headers(sock: socket.socket) -> bytes:
+def _read_http_connect_headers(sock: socket.socket) -> bytes:  # Đọc header của CONNECT.
     """Đọc từng byte tới hết header để không đọc lố vào luồng TLS phía sau."""
     buf = bytearray()
     while not buf.endswith(b"\r\n\r\n"):
@@ -165,7 +171,7 @@ def _tunnel_http_connect(
     target_host: str,
     target_port: int,
     spec: MQTTProxySpec,
-) -> None:
+) -> None:  # Mở đường hầm HTTP CONNECT đến máy đích.
     authority = (
         f"[{target_host}]:{target_port}"
         if ":" in target_host and not target_host.startswith("[")
@@ -216,7 +222,7 @@ def _tunnel_socks5(
     target_host: str,
     target_port: int,
     spec: MQTTProxySpec,
-) -> None:
+) -> None:  # Thỏa thuận xác thực và kết nối qua SOCKS5.
     has_auth = spec.username is not None
     greeting = b"\x05\x02\x00\x02" if has_auth else b"\x05\x01\x00"
     sock.sendall(greeting)
@@ -311,7 +317,7 @@ def open_proxied_socket(
     *,
     timeout: float | None = None,
     source_address: tuple[str, int] | None = None,
-) -> socket.socket:
+) -> socket.socket:  # Mở socket qua proxy và đóng nếu gặp lỗi.
     """Mở socket TCP tới target qua HTTP CONNECT hoặc SOCKS5 (fail-closed)."""
     host, port = _validate_target(target_host, target_port)
     bind_source = (
@@ -342,8 +348,8 @@ def open_proxied_socket(
 
 def _make_socket_factory(
     client: Any, spec: MQTTProxySpec
-) -> Callable[[], socket.socket]:
-    def _create_socket_connection() -> socket.socket:
+) -> Callable[[], socket.socket]:  # Tạo hàm mở socket qua proxy cho Paho.
+    def _create_socket_connection() -> socket.socket:  # Mở socket theo cấu hình Paho.
         timeout = getattr(client, "_connect_timeout", None)
         bind_address = getattr(client, "_bind_address", "")
         bind_port = getattr(client, "_bind_port", 0)
@@ -358,7 +364,9 @@ def _make_socket_factory(
     return _create_socket_connection
 
 
-def configure_mqtt_proxy(client: Any, proxy: str | None) -> MQTTProxySpec | None:
+def configure_mqtt_proxy(
+    client: Any, proxy: str | None
+) -> MQTTProxySpec | None:  # Gắn proxy nếu Paho hỗ trợ thay cách mở socket.
     """Gắn đường hầm proxy vào paho-mqtt Client; fail-closed nếu không hỗ trợ."""
     spec = parse_mqtt_proxy(proxy)
     if spec is None:

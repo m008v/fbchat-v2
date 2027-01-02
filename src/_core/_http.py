@@ -33,7 +33,7 @@ class _RequestOptions:
     kwargs: dict[str, Any]
 
 
-def current_account_transport() -> AccountTransport | None:
+def current_account_transport() -> AccountTransport | None:  # Lấy transport hiện hành.
     return _ACTIVE_TRANSPORT.get()
 
 
@@ -41,7 +41,7 @@ def resolve_account_proxy(
     explicit_proxy: str | None = None,
     *,
     transport: AccountTransport | None = None,
-) -> str | None:
+) -> str | None:  # Chọn proxy theo cấu hình tài khoản.
     """Giải quyết proxy hiệu lực và ngăn ghi đè khác với AccountTransport."""
     active = transport if transport is not None else current_account_transport()
     if active is not None:
@@ -49,7 +49,7 @@ def resolve_account_proxy(
     return normalize_proxy(explicit_proxy)
 
 
-def normalize_proxy(value: str | None) -> str | None:
+def normalize_proxy(value: str | None) -> str | None:  # Chuẩn hóa URL proxy.
     """Hỗ trợ URL proxy cố định và định dạng ip:port cũ."""
     if value is None:
         return None
@@ -75,7 +75,9 @@ def normalize_proxy(value: str | None) -> str | None:
 class _SocksTrace:
     """Release a SOCKS stream if setup fails before the pool takes ownership."""
 
-    def __init__(self, request: httpx.Request, *, blocking: bool) -> None:
+    def __init__(
+        self, request: httpx.Request, *, blocking: bool
+    ) -> None:  # Xác định khi nào bàn giao kết nối SOCKS.
         # Redirects copy extensions and can change the target scheme.
         previous = request.extensions.get("trace")
         self._previous: Callable[..., Any] | None = (
@@ -89,7 +91,7 @@ class _SocksTrace:
         self._blocking = blocking
         self._stream: Any = None
 
-    def _release(self, name: str, interrupted: bool) -> Any:
+    def _release(self, name: str, interrupted: bool) -> Any:  # Tách luồng lỗi để đóng.
         if interrupted or name in (
             "socks.setup_socks5_connection.failed",
             "socks.start_tls.failed",
@@ -100,7 +102,7 @@ class _SocksTrace:
             self._stream = None
         return None
 
-    def __call__(self, name: str, info: dict[str, Any]) -> Any:
+    def __call__(self, name: str, info: dict[str, Any]) -> Any:  # Theo dõi luồng SOCKS.
         # httpcore 1.0.9 leaves this stream unowned if negotiation fails.
         # Retain only the stream, never SOCKS handshake arguments or credentials.
         if name in ("socks.connect_tcp.complete", "socks.start_tls.complete"):
@@ -122,7 +124,9 @@ class _SocksTrace:
             if stream is not None:
                 stream.close()
 
-    async def _async_trace(self, name: str, info: dict[str, Any]) -> None:
+    async def _async_trace(
+        self, name: str, info: dict[str, Any]
+    ) -> None:  # Chờ callback và đóng luồng nếu có lỗi.
         interrupted = True
         try:
             if self._previous is not None:
@@ -136,7 +140,7 @@ class _SocksTrace:
 
 def _socks_hooks(
     proxy: str | None, *, blocking: bool = False, trust_env: bool = False
-) -> dict[str, list[Callable[..., Any]]] | None:
+) -> dict[str, list[Callable[..., Any]]] | None:  # Tạo hook theo dõi kết nối SOCKS5.
     if proxy is None and trust_env:
         # Leave route selection, including NO_PROXY, entirely to HTTPX.
         proxies = getproxies()
@@ -148,16 +152,20 @@ def _socks_hooks(
     elif not proxy or not proxy.startswith("socks5://"):
         return None
 
-    def install(request: httpx.Request) -> None:
+    def install(request: httpx.Request) -> None:  # Gắn bộ theo dõi SOCKS vào yêu cầu.
         request.extensions["trace"] = _SocksTrace(request, blocking=blocking)
 
-    async def install_async(request: httpx.Request) -> None:
+    async def install_async(
+        request: httpx.Request,
+    ) -> None:  # Gắn hook SOCKS cho I/O bất đồng bộ.
         install(request)
 
     return {"request": [install if blocking else install_async]}
 
 
-def _request_options(request_kwargs: Mapping[str, Any]) -> _RequestOptions:
+def _request_options(
+    request_kwargs: Mapping[str, Any],
+) -> _RequestOptions:  # Tách tùy chọn HTTP và chọn tuyến proxy.
     kwargs = dict(request_kwargs)
     url = httpx.URL(kwargs.pop("url"))
     verify = bool(kwargs.pop("verify", True))
@@ -196,7 +204,7 @@ def _request_options(request_kwargs: Mapping[str, Any]) -> _RequestOptions:
 
 def _apply_injected_options(
     options: _RequestOptions, request_kwargs: Mapping[str, Any]
-) -> None:
+) -> None:  # Chặn đổi proxy, áp dụng timeout nếu có.
     if options.proxy_overridden:
         raise ValueError("Cấu hình proxy khi tạo client, không truyền theo request.")
     # Omission inherits the client's phase limits. Explicit None disables them.
@@ -207,18 +215,18 @@ def _apply_injected_options(
 @overload
 def _dispatch(
     client: httpx.Client, method: str, options: _RequestOptions
-) -> httpx.Response: ...
+) -> httpx.Response: ...  # Trả thẳng phản hồi với client đồng bộ.
 
 
 @overload
 def _dispatch(
     client: httpx.AsyncClient, method: str, options: _RequestOptions
-) -> Awaitable[httpx.Response]: ...
+) -> Awaitable[httpx.Response]: ...  # Trả về Awaitable với client bất đồng bộ.
 
 
 def _dispatch(
     client: httpx.Client | httpx.AsyncClient, method: str, options: _RequestOptions
-) -> httpx.Response | Awaitable[httpx.Response]:
+) -> httpx.Response | Awaitable[httpx.Response]:  # Chỉ gắn cookie khi gửi lần đầu.
     kwargs = options.kwargs
     if "cookies" not in kwargs:
         send = client.post if method == "POST" else client.get
@@ -235,7 +243,7 @@ def _dispatch(
 
 def _request_blocking(
     method: str, request_kwargs: Mapping[str, Any], client: httpx.Client | None
-) -> httpx.Response:
+) -> httpx.Response:  # Chọn client và gửi yêu cầu đồng bộ.
     options = _request_options(request_kwargs)
     scoped = current_account_transport()
     if scoped is not None and options.url.host in _SESSION_HOSTS:
@@ -258,7 +266,7 @@ def _request_blocking(
 
 async def _request_async(
     method: str, request_kwargs: Mapping[str, Any], client: httpx.AsyncClient | None
-) -> httpx.Response:
+) -> httpx.Response:  # Chọn client và gửi yêu cầu bất đồng bộ.
     options = _request_options(request_kwargs)
     scoped = current_account_transport()
     if scoped is not None and options.url.host in _SESSION_HOSTS:
@@ -281,23 +289,23 @@ async def _request_async(
 
 def post_blocking(
     request_kwargs: dict[str, Any], *, client: httpx.Client | None = None
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi yêu cầu POST đồng bộ.
     return _request_blocking("POST", request_kwargs, client)
 
 
 def get_blocking(
     request_kwargs: dict[str, Any], *, client: httpx.Client | None = None
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi yêu cầu GET đồng bộ.
     return _request_blocking("GET", request_kwargs, client)
 
 
 async def post_async(
     request_kwargs: dict[str, Any], *, client: httpx.AsyncClient | None = None
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi yêu cầu POST bất đồng bộ.
     return await _request_async("POST", request_kwargs, client)
 
 
 async def get_async(
     request_kwargs: dict[str, Any], *, client: httpx.AsyncClient | None = None
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi yêu cầu GET bất đồng bộ.
     return await _request_async("GET", request_kwargs, client)

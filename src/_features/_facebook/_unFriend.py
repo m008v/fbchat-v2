@@ -11,7 +11,9 @@ _URL = "https://www.facebook.com/api/graphql/"
 _DOC_ID = 8752443744796374
 
 
-def _build_form(dataFB: dict[str, Any], friendID: str) -> dict[str, Any]:
+def _build_form(
+    dataFB: dict[str, Any], friendID: str
+) -> dict[str, Any]:  # Mã hóa ID người cần hủy kết bạn.
     if not str(friendID).strip():
         raise ValueError("ID bạn bè không được để trống.")
     friend_Params = f"restrictedUserNode{friendID}"
@@ -32,7 +34,7 @@ def _build_form(dataFB: dict[str, Any], friendID: str) -> dict[str, Any]:
     return data_form
 
 
-def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:  # Xác nhận hủy kết bạn.
     node, message = mutation_node(payload, "friend_remove")
     if node.get("success") is not True or _has_failed_success(payload.get("data")):
         return {
@@ -42,7 +44,7 @@ def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:
     return {"success": 1, "messages": "Xóa bạn bè thành công!"}
 
 
-def _has_failed_success(value: object) -> bool:
+def _has_failed_success(value: object) -> bool:  # Tìm cờ báo lỗi ở mọi cấp dữ liệu.
     pending = [value]
     while pending:
         item = pending.pop()
@@ -59,7 +61,7 @@ async def func(
     dataFB: dict[str, Any],
     friendID: str,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Hủy kết bạn theo ID người dùng.
     payload = await post_form_json_async(
         _URL,
         _build_form(dataFB, friendID),

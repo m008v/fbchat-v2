@@ -46,7 +46,7 @@ _REQUEST_COUNTER = count(1)
 
 def Headers(
     dataForm: dict[str, Any] | str | None = None, Host: str = "www.facebook.com"
-) -> dict[str, str]:
+) -> dict[str, str]:  # Tạo header HTTP theo tên máy chủ.
     headers: dict[str, str] = {}
     headers["Host"] = Host
     headers["Connection"] = "keep-alive"
@@ -64,13 +64,13 @@ def Headers(
     return headers
 
 
-def digitToChar(digit: int) -> str:
+def digitToChar(digit: int) -> str:  # Dùng chữ cái cho các giá trị từ 10 trở lên.
     if digit < 10:
         return str(digit)
     return chr(ord("a") + digit - 10)
 
 
-def str_base(number: int, base: int) -> str:
+def str_base(number: int, base: int) -> str:  # Biểu diễn số nguyên theo cơ số đã chọn.
     if number < 0:
         return "-" + str_base(-number, base)
     d, m = divmod(number, base)
@@ -79,7 +79,9 @@ def str_base(number: int, base: int) -> str:
     return digitToChar(m)
 
 
-def parse_cookie_string(cookie_str: str) -> dict[str, str]:
+def parse_cookie_string(
+    cookie_str: str,
+) -> dict[str, str]:  # Tách từng cặp tên và giá trị của cookie.
     out: dict[str, str] = {}
     for part in cookie_str.split(";"):
         part = part.strip()
@@ -100,7 +102,7 @@ def dataSplit(
     string3: str | None = None,
     numberSplit3: int | None = None,
     defaultValue: bool | None = None,
-) -> str | None:
+) -> str | None:  # Trích chuỗi từ HTML theo các dấu phân cách.
     if HTML is None:
         raise ValueError("HTML không được để trống.")
     if defaultValue:
@@ -125,7 +127,7 @@ def formAll(
     FBApiReqFriendlyName: str | None = None,
     docID: str | int | None = None,
     requireGraphql: bool = True,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tạo biểu mẫu kèm token và tùy chọn GraphQL.
     dataForm: dict[str, Any] = {
         "fb_dtsg": dataFB["fb_dtsg"],
         "jazoest": dataFB["jazoest"],
@@ -145,14 +147,14 @@ def formAll(
     return dataForm
 
 
-def clearHTML(text: str) -> str:
+def clearHTML(text: str) -> str:  # Loại bỏ thẻ HTML khỏi văn bản.
     regex = re.compile(r"<[^>]+>")
     return regex.sub("", text)
 
 
 def mainRequests(
     urlRequests: str, dataForm: dict[str, Any], setCookies: str
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Ghép URL, biểu mẫu, header và cookie.
     return {
         "headers": Headers(dataForm, "www.facebook.com"),
         "url": urlRequests,
@@ -166,7 +168,7 @@ def send_request(
     req_kwargs: dict[str, Any],
     *,
     client: httpx.Client | None = None,
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi POST qua client HTTP đồng bộ.
     return post_blocking(req_kwargs, client=client)
 
 
@@ -174,7 +176,7 @@ async def send_request_async(
     req_kwargs: dict[str, Any],
     *,
     client: httpx.AsyncClient | None = None,
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi POST qua client HTTP bất đồng bộ.
     return await post_async(req_kwargs, client=client)
 
 
@@ -182,7 +184,7 @@ def send_get_request(
     req_kwargs: dict[str, Any],
     *,
     client: httpx.Client | None = None,
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi GET qua client HTTP đồng bộ.
     return get_blocking(req_kwargs, client=client)
 
 
@@ -190,13 +192,13 @@ async def send_get_request_async(
     req_kwargs: dict[str, Any],
     *,
     client: httpx.AsyncClient | None = None,
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi GET qua client HTTP bất đồng bộ.
     return await get_async(req_kwargs, client=client)
 
 
 def parse_json_response(
     text: str, *, strip_for_loop_prefix: bool = False
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đọc JSON dạng đối tượng từ phản hồi Facebook.
     """Giải mã JSON Facebook và xử lý tiền tố chống JSON hijacking nếu có."""
     payload = (text or "").strip()
     if strip_for_loop_prefix and payload.startswith("for (;;);"):
@@ -207,7 +209,9 @@ def parse_json_response(
     return parsed
 
 
-def messaging_failure(response: dict[str, Any]) -> dict[str, Any] | None:
+def messaging_failure(
+    response: dict[str, Any],
+) -> dict[str, Any] | None:  # Tìm lỗi API nhắn tin ở gốc hoặc trong payload.
     """Tìm lỗi tường minh của API /messaging/ ở gốc hoặc trong payload."""
     failure = None
     for item in (response, response.get("payload")):
@@ -228,7 +232,7 @@ def post_form_json(
     *,
     strip_for_loop_prefix: bool = False,
     client: httpx.Client | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gửi biểu mẫu đồng bộ và đọc JSON trả về.
     response = send_request(mainRequests(url, data_form, cookies), client=client)
     response.raise_for_status()
     return parse_json_response(
@@ -243,7 +247,7 @@ async def post_form_json_async(
     *,
     strip_for_loop_prefix: bool = False,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gửi biểu mẫu bất đồng bộ và đọc JSON trả về.
     response = await send_request_async(
         mainRequests(url, data_form, cookies),
         client=client,
@@ -254,30 +258,30 @@ async def post_form_json_async(
     )
 
 
-def generate_session_id() -> int:
+def generate_session_id() -> int:  # Tạo ID phiên dạng số ngẫu nhiên.
     """Generate a random session ID between 1 and 9007199254740991."""
     return random.randint(1, 2**53)
 
 
-def generate_client_id() -> str:
+def generate_client_id() -> str:  # Ghép năm nhóm ký tự thành ID client.
 
-    def gen(length: int) -> str:
+    def gen(length: int) -> str:  # Tạo một nhóm chữ thường và chữ số ngẫu nhiên.
         return "".join(random.choices(string.ascii_lowercase + string.digits, k=length))
 
     return gen(8) + "-" + gen(4) + "-" + gen(4) + "-" + gen(4) + "-" + gen(12)
 
 
-def json_minimal(data: Any) -> str:
+def json_minimal(data: Any) -> str:  # Xuất JSON không có khoảng trắng thừa.
     """Get JSON data in minimal form."""
     return json.dumps(data, separators=(",", ":"))
 
 
-def _set_chat_on(value: Any) -> str:
+def _set_chat_on(value: Any) -> str:  # Chuyển trạng thái chat thành JSON gọn.
 
     return json_minimal(value)
 
 
-def gen_threading_id() -> str:
+def gen_threading_id() -> str:  # Ghép thời điểm và 22 bit ngẫu nhiên thành ID.
 
     return str(
         int(
@@ -291,7 +295,7 @@ def gen_threading_id() -> str:
     )
 
 
-def require_list(list_: list[Any] | Any) -> set[Any]:
+def require_list(list_: list[Any] | Any) -> set[Any]:  # Gom đầu vào thành tập hợp.
     if isinstance(list_, list):
         return set(list_)
     else:
@@ -300,7 +304,9 @@ def require_list(list_: list[Any] | Any) -> set[Any]:
 
 def get_files_from_paths(
     filenames: str | list[str],
-) -> Generator[tuple[str, BufferedReader, str | None], None, None]:
+) -> Generator[
+    tuple[str, BufferedReader, str | None], None, None
+]:  # Mở lần lượt từng tệp kèm tên và loại MIME.
     if isinstance(filenames, str):
         filenames = [filenames]
     for filename in filenames:
@@ -312,9 +318,9 @@ def get_files_from_paths(
             )
 
 
-def formatResults(type: str, text: str) -> dict[str, str]:
+def formatResults(type: str, text: str) -> dict[str, str]:  # Gói thông báo kết quả.
     return {"status": type, "message": text}
 
 
-def randStr(length: int) -> str:
+def randStr(length: int) -> str:  # Tạo chuỗi chữ thường và chữ số ngẫu nhiên.
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=length))

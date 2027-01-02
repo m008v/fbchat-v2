@@ -51,7 +51,7 @@ _REACTION_MAP: dict[str, str] = {
 }
 
 
-def _resolve_feedback_id(post_id: str | int) -> str:
+def _resolve_feedback_id(post_id: str | int) -> str:  # Đưa ID phản hồi về Base64.
     raw_id = str(post_id).strip()
     if not raw_id:
         raise ValueError("ID bài viết không được để trống.")
@@ -65,7 +65,7 @@ def _resolve_feedback_id(post_id: str | int) -> str:
 
 def _build_form(
     dataFB: dict[str, Any], postID: str | int, typeReactions: str = "LIKE"
-) -> tuple[dict[str, Any], bool]:
+) -> tuple[dict[str, Any], bool]:  # Ghép ID bài viết với mã cảm xúc.
     clean_reaction = str(typeReactions).strip().upper()
     if clean_reaction not in _REACTION_MAP:
         valid_keys = ", ".join(
@@ -112,7 +112,9 @@ def _build_form(
     return data_form, is_undo
 
 
-def _parse_result(payload: dict[str, Any], is_undo: bool) -> dict[str, Any]:
+def _parse_result(
+    payload: dict[str, Any], is_undo: bool
+) -> dict[str, Any]:  # Kiểm tra xác nhận thêm hoặc gỡ cảm xúc.
     node, message = mutation_node(payload, "feedback_react")
     if node.get("success") is not True:
         return {
@@ -130,7 +132,7 @@ async def func(
     typeReactions: str = "LIKE",
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Thả hoặc gỡ cảm xúc trên bài viết.
     """Tương tác thả cảm xúc hoặc gỡ cảm xúc trên bài viết Facebook."""
     try:
         data_form, is_undo = _build_form(dataFB, postID, typeReactions)

@@ -35,7 +35,7 @@ _DOC_ID = 6534257523262244
 
 def _build_form(
     dataFB: dict[str, Any], newContents: str, attachmentID: str | int | None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chỉ nhận văn bản cho bài đăng công khai.
     if not str(newContents).strip():
         raise ValueError("Nội dung bài viết không được để trống.")
     if attachmentID is not None:
@@ -112,7 +112,7 @@ def _build_form(
     return data_form
 
 
-def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:  # Lấy URL bài vừa đăng.
     node, message = mutation_node(payload, "story_create")
     story = node.get("story")
     url = story.get("url") if isinstance(story, dict) else None
@@ -130,7 +130,7 @@ async def func(
     attachmentID: str | int | None = None,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đăng bài và trả về đường dẫn.
     payload = await post_form_json_async(
         _URL,
         _build_form(dataFB, newContents, attachmentID),

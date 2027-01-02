@@ -45,7 +45,7 @@ def _build_request(
     doc_id: int,
     variables: dict[str, Any],
     proxy: str | None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chuẩn bị biến, phiên và proxy cho GraphQL.
     form = formAll(data_fb, friendly_name, doc_id)
     form["variables"] = json_minimal(variables)
     request = mainRequests(_URL, form, data_fb["cookieFacebook"])
@@ -58,14 +58,14 @@ def _build_request(
 
 def _request_error(
     message: str, exception: str | None, friendly_name: str, doc_id: int
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gắn tên truy vấn và doc_id vào lỗi.
     error = {"message": message, "friendly_name": friendly_name, "doc_id": str(doc_id)}
     if exception is not None:
         error["exception"] = exception
     return {"errors": [error]}
 
 
-def _diagnostic(value: Any, depth: int = 0) -> Any:
+def _diagnostic(value: Any, depth: int = 0) -> Any:  # Che dữ liệu phiên khi duyệt lỗi.
     """Copy error data without echoing session fields or walking unbounded trees."""
     if depth >= 16:
         return "<truncated>"
@@ -83,11 +83,15 @@ def _diagnostic(value: Any, depth: int = 0) -> Any:
     return value
 
 
-def invalid_response(message: str, response: dict[str, Any]) -> dict[str, Any]:
+def invalid_response(
+    message: str, response: dict[str, Any]
+) -> dict[str, Any]:  # Báo phản hồi sai kèm dữ liệu đã lọc.
     return {"error": 1, "messages": message, "raw": _diagnostic(response)}
 
 
-def graphql_error(response: dict[str, Any]) -> dict[str, Any] | None:
+def graphql_error(
+    response: dict[str, Any],
+) -> dict[str, Any] | None:  # Ưu tiên lỗi GraphQL kể cả khi có dữ liệu.
     """Ưu tiên lỗi ngay cả khi Facebook trả về cả dữ liệu và lỗi."""
     errors = response.get("errors")
     error = response.get("error")
@@ -116,7 +120,7 @@ def graphql_error(response: dict[str, Any]) -> dict[str, Any] | None:
 
 def _parse_response(
     response: httpx.Response, friendly_name: str, doc_id: int
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Kiểm tra HTTP và đọc JSON của GraphQL.
     response.raise_for_status()
     try:
         return parse_json_response(response.text, strip_for_loop_prefix=True)
@@ -125,7 +129,9 @@ def _parse_response(
         return _request_error("Invalid JSON response", None, friendly_name, doc_id)
 
 
-def _retry_delay(exc: httpx.HTTPError, attempt: int, retries: int) -> float | None:
+def _retry_delay(
+    exc: httpx.HTTPError, attempt: int, retries: int
+) -> float | None:  # Tính thời gian chờ nếu có thể thử lại.
     if attempt >= min(retries, GRAPHQL_RETRIES):
         return None
     if isinstance(exc, httpx.HTTPStatusError):
@@ -151,7 +157,7 @@ def _retry_delay(exc: httpx.HTTPError, attempt: int, retries: int) -> float | No
 
 def _http_error(
     exc: httpx.HTTPError, friendly_name: str, doc_id: int
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Báo lỗi HTTP mà không lộ nội dung ngoại lệ.
     message = "Facebook GraphQL request failed."
     if isinstance(exc, httpx.TimeoutException):
         message = f"Facebook GraphQL request timed out after {GRAPHQL_TIMEOUT} seconds."
@@ -169,7 +175,7 @@ def post_graphql_blocking(
     *,
     retries: int = 0,
     proxy: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gửi GraphQL đồng bộ, giới hạn số lần thử.
     request = _build_request(data_fb, friendly_name, doc_id, variables, proxy)
     attempt = 0
     while True:
@@ -191,7 +197,7 @@ async def post_graphql(
     *,
     retries: int = 0,
     proxy: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gửi GraphQL bất đồng bộ, mặc định một lần.
     """Send once by default. Only read-only operations may opt into retries."""
     request = _build_request(data_fb, friendly_name, doc_id, variables, proxy)
     attempt = 0

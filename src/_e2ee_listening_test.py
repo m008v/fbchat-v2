@@ -59,7 +59,7 @@ from _messaging._listening_e2ee import (  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-def load_cookie() -> str:
+def load_cookie() -> str:  # Đọc config.json nếu thiếu FBCHAT_COOKIE.
     cookie = os.getenv("FBCHAT_COOKIE", "").strip()
     if not cookie:
         with CONFIG_PATH.open("r", encoding="utf-8") as handle:
@@ -78,11 +78,11 @@ def load_cookie() -> str:
 # ---------------------------------------------------------------------------
 
 
-def ts() -> str:
+def ts() -> str:  # Lấy giờ hiện tại để ghi nhật ký.
     return datetime.now().strftime("%H:%M:%S")
 
 
-def short(obj, n: int = 200) -> str:
+def short(obj, n: int = 200) -> str:  # Rút gọn JSON khi in sự kiện.
     s = json.dumps(obj, ensure_ascii=False, default=str)
     return s if len(s) <= n else s[:n] + "…"
 
@@ -92,7 +92,7 @@ def short(obj, n: int = 200) -> str:
 # ---------------------------------------------------------------------------
 
 
-def main() -> None:
+def main() -> None:  # Chạy thử listener với bridge E2EE.
     configure_utf8_console()
     safe_print(f"[{ts()}] tester.py bắt đầu")
 
@@ -124,7 +124,7 @@ def main() -> None:
     )
 
     @listener.on_message
-    def handler(evt: dict) -> None:
+    def handler(evt: dict) -> None:  # Đáp lại ping qua đúng kênh nhận tin.
         etype = evt.get("type")
         data = evt.get("data") or {}
         safe_print(f"[{ts()}] <{etype}> {_redact_bridge_text(short(data))}")
@@ -160,7 +160,7 @@ def main() -> None:
             safe_print(f"[{ts()}] gửi pong fail: {_redact_bridge_text(exc)}")
 
     # 4. Ctrl+C để thoát gọn
-    def _sigint(_signum, _frame):
+    def _sigint(_signum, _frame):  # Dừng listener khi nhấn Ctrl+C.
         safe_print(f"\n[{ts()}] nhận Ctrl+C, đang dừng...")
         listener.stop()
         sys.exit(0)

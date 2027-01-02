@@ -105,7 +105,7 @@ _SENSITIVE_EXACT_KEYS = frozenset(
 )
 
 
-def _is_sensitive_bridge_log_key(key: str) -> bool:
+def _is_sensitive_bridge_log_key(key: str) -> bool:  # Nhận diện tên trường nhạy cảm.
     """Kiểm tra tên trường JSON/log có chứa thông tin nhạy cảm cần che hay không."""
     normalized = key.lower().replace("_", "").replace("-", "")
     if normalized.endswith("id") and normalized not in {"databaseid", "streamid"}:
@@ -127,7 +127,9 @@ def _is_sensitive_bridge_log_key(key: str) -> bool:
     return normalized in _SENSITIVE_EXACT_KEYS
 
 
-def _redact_bridge_log_value(value: Any, *, key: str | None = None) -> Any:
+def _redact_bridge_log_value(
+    value: Any, *, key: str | None = None
+) -> Any:  # Che dữ liệu nhạy cảm trong các lớp JSON.
     """Che đệ quy các giá trị nhạy cảm trong cấu trúc JSON log của bridge."""
     if key is not None and _is_sensitive_bridge_log_key(key):
         return _BRIDGE_REDACTED
@@ -143,7 +145,7 @@ def _redact_bridge_log_value(value: Any, *, key: str | None = None) -> Any:
     return value
 
 
-def _redact_bridge_text_fallback(value: str) -> str:
+def _redact_bridge_text_fallback(value: str) -> str:  # Che dữ liệu riêng trong văn bản.
     """Che cookie, JID, UUID, URL query, thông tin proxy và key/value trên chuỗi thô."""
     xml_tag = _BRIDGE_XML_TAG_PATTERN.search(value)
     if xml_tag is not None:
@@ -177,7 +179,7 @@ def _redact_bridge_text_fallback(value: str) -> str:
     return _BRIDGE_LONG_ID_PATTERN.sub(_BRIDGE_REDACTED, value)
 
 
-def _redact_bridge_text(value: object) -> str:
+def _redact_bridge_text(value: object) -> str:  # Che dữ liệu riêng trong JSON và log.
     """Chuẩn hóa chuỗi hoặc JSON từ bridge sau khi đã che toàn bộ bí mật."""
     text = str(value)
     try:
@@ -191,7 +193,7 @@ def _redact_bridge_text(value: object) -> str:
     )
 
 
-def _format_exception_chain(error: BaseException) -> str:
+def _format_exception_chain(error: BaseException) -> str:  # Ghép chuỗi lỗi đã lọc.
     """Định dạng chuỗi nguyên nhân lỗi đã che thông tin nhạy cảm."""
     parts: list[str] = []
     seen: set[int] = set()
@@ -211,7 +213,9 @@ def _format_exception_chain(error: BaseException) -> str:
     return " <- ".join(parts)
 
 
-def _is_valid_bridge_event(event: object) -> TypeGuard[dict[str, Any]]:
+def _is_valid_bridge_event(
+    event: object,
+) -> TypeGuard[dict[str, Any]]:  # Kiểm tra cấu trúc sự kiện trước khi gọi callback.
     """Validate the JSON event contract before it reaches user callbacks."""
     if not isinstance(event, dict):
         return False

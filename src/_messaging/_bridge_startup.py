@@ -32,16 +32,18 @@ class _StartupClient(Protocol):
     _new_client_started: bool
     _client_initialized: bool
 
-    def _validate_contract(self) -> dict[str, Any]: ...
-    def _generation_requires_replacement(self) -> bool: ...
-    def _replace_generation(self) -> None: ...
-    def _wait_for_connection(self, *, require_e2ee: bool, timeout: float) -> None: ...
+    def _validate_contract(self) -> dict[str, Any]: ...  # Kiểm tra giao thức bridge.
+    def _generation_requires_replacement(self) -> bool: ...  # Xét việc thay tiến trình.
+    def _replace_generation(self) -> None: ...  # Khởi chạy tiến trình thay thế.
+    def _wait_for_connection(
+        self, *, require_e2ee: bool, timeout: float
+    ) -> None: ...  # Chờ các kênh đã chọn sẵn sàng.
     def call_blocking(
         self, method: str, params: dict[str, Any] | None = None, timeout: float = 60.0
-    ) -> dict[str, Any]: ...
+    ) -> dict[str, Any]: ...  # Gửi RPC có thời hạn và chờ phản hồi.
 
 
-def _run_phase(phase: str, action: Callable[[], _T]) -> _T:
+def _run_phase(phase: str, action: Callable[[], _T]) -> _T:  # Gắn tên bước vào lỗi.
     try:
         return action()
     except (KeyboardInterrupt, SystemExit):
@@ -56,7 +58,9 @@ class _BridgeStartup:
     policy: ReconnectPolicy | None
     on_retry: Callable[[str, int, float], None] | None
 
-    def _wait_for_retry(self, exc: BridgeStartupError, attempt: int) -> bool:
+    def _wait_for_retry(
+        self, exc: BridgeStartupError, attempt: int
+    ) -> bool:  # Chờ thử lại lỗi mạng nếu chính sách cho phép.
         if (
             self.policy is None
             or _classify_bridge_connection_error(exc) != "network"
@@ -70,7 +74,9 @@ class _BridgeStartup:
             raise BridgeError("bridge process is closing") from exc
         return True
 
-    def _retry_phase(self, phase: str, action: Callable[[], _T]) -> _T:
+    def _retry_phase(
+        self, phase: str, action: Callable[[], _T]
+    ) -> _T:  # Thử lại một bước trên cùng tiến trình bridge.
         attempt = 0
         while True:
             try:
@@ -85,7 +91,9 @@ class _BridgeStartup:
                 if not self._wait_for_retry(exc, attempt):
                     raise
 
-    def connect(self, config: dict[str, Any], *, enable_e2ee: bool) -> dict[str, Any]:
+    def connect(
+        self, config: dict[str, Any], *, enable_e2ee: bool
+    ) -> dict[str, Any]:  # Kết nối và thay tiến trình lỗi nếu được phép.
         client = self.client
         replacements = 0
         while True:
@@ -111,7 +119,7 @@ class _BridgeStartup:
 
     def _connect_generation(
         self, config: dict[str, Any], *, enable_e2ee: bool
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Tạo client một lần rồi kết nối từng kênh.
         client = self.client
         contract = self._retry_phase("contract", client._validate_contract)
         if config.get("proxy") and "accountProxy" not in contract["capabilities"]:

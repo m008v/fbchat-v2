@@ -39,7 +39,7 @@ class BotAttachment:
     media_enc_sha256: str = field(default="", repr=False)
 
     @property
-    def is_e2ee_downloadable(self) -> bool:
+    def is_e2ee_downloadable(self) -> bool:  # Kiểm tra dữ liệu cần để tải tệp E2EE.
         return bool(
             self.direct_path
             and self.media_key
@@ -63,7 +63,7 @@ class BotMessage:
     timestamp_ms: int = 0
 
     @property
-    def e2ee(self) -> bool:
+    def e2ee(self) -> bool:  # Nhận diện E2EE qua đích dạng chuỗi.
         return isinstance(self.target, str)
 
 
@@ -93,18 +93,18 @@ class BotEvent:
     receipt_type: str | None = None
 
     @property
-    def has_text(self) -> bool:
+    def has_text(self) -> bool:  # Loại trừ văn bản chỉ chứa khoảng trắng.
         return bool(self.text.strip())
 
     @property
-    def has_attachments(self) -> bool:
+    def has_attachments(self) -> bool:  # Kiểm tra sự kiện có tệp đính kèm.
         return bool(self.attachments)
 
     @property
-    def is_unreaction(self) -> bool:
+    def is_unreaction(self) -> bool:  # Nhận diện sự kiện gỡ cảm xúc.
         return self.kind == "reaction" and not self.emoji
 
-    def to_bot_message(self) -> BotMessage | None:
+    def to_bot_message(self) -> BotMessage | None:  # Giữ tin văn bản cho callback cũ.
         """Chuyển event tin nhắn văn bản sang `BotMessage` tương thích ngược."""
         if (
             self.kind != "message"

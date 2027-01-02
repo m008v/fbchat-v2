@@ -28,13 +28,17 @@ from _core._utils import formAll, post_form_json_async
 USER_INFO_URL = "https://www.facebook.com/chat/user_info/"
 
 
-def _build_request(dataFB: dict[str, Any], userID: str | int) -> dict[str, Any]:
+def _build_request(
+    dataFB: dict[str, Any], userID: str | int
+) -> dict[str, Any]:  # Tạo yêu cầu tra hồ sơ theo ID.
     data_form = formAll(dataFB, requireGraphql=False)
     data_form["ids[0]"] = str(userID)
     return data_form
 
 
-def _parse_response(payload: dict[str, Any], userID: str | int) -> dict[str, Any]:
+def _parse_response(
+    payload: dict[str, Any], userID: str | int
+) -> dict[str, Any]:  # Chuẩn hóa thông tin hồ sơ tìm được.
     profiles = (payload.get("payload") or {}).get("profiles") or {}
     profile = profiles.get(str(userID))
     if not isinstance(profile, dict):
@@ -71,7 +75,7 @@ async def func(
     userID: str | int,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tra hồ sơ người dùng theo ID Facebook.
     try:
         payload = await post_form_json_async(
             USER_INFO_URL,

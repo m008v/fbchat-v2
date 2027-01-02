@@ -123,7 +123,7 @@ _THIS_MODULE = sys.modules[__name__]
 _REQUIRED_COOKIES = ("c_user", "xs", "datr", "fr")
 
 
-def _bridge_cookies(raw: str) -> dict[str, str]:
+def _bridge_cookies(raw: str) -> dict[str, str]:  # Lọc cookie cần gửi cho bridge.
     """Validate the same cookie requirements for the CLI and the bridge."""
     cookies = parse_cookie_string(raw)
     missing = [name for name in _REQUIRED_COOKIES if not cookies.get(name)]
@@ -140,87 +140,95 @@ def _bridge_cookies(raw: str) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def _binary_name() -> str:
+def _binary_name() -> str:  # Lấy tên tệp thực thi cho hệ điều hành hiện tại.
     return _bridge_binary.binary_name()
 
 
-def _is_source_checkout() -> bool:
+def _is_source_checkout() -> bool:  # Nhận diện listener chạy từ mã nguồn.
     return _bridge_binary.is_source_checkout(_ns=_THIS_MODULE)
 
 
-def _expected_package_version() -> str:
+def _expected_package_version() -> str:  # Lấy phiên bản gói ứng với bản đang chạy.
     return _bridge_binary.expected_package_version(_ns=_THIS_MODULE)
 
 
-def _bridge_cache_path() -> Path:
+def _bridge_cache_path() -> Path:  # Tìm đường dẫn cache theo phiên bản gói.
     return _bridge_binary.bridge_cache_path(_ns=_THIS_MODULE)
 
 
-def _default_binary_path() -> Path:
+def _default_binary_path() -> Path:  # Chọn đường dẫn mặc định trong build hoặc cache.
     return _bridge_binary.default_binary_path(_ns=_THIS_MODULE)
 
 
-def _bridge_binary_for_use() -> tuple[Path, str]:
+def _bridge_binary_for_use() -> tuple[Path, str]:  # Lấy đường dẫn và nguồn bridge.
     return _bridge_binary.bridge_binary_for_use(_ns=_THIS_MODULE)
 
 
-def _source_bridge_inputs() -> list[Path]:
+def _source_bridge_inputs() -> list[Path]:  # Liệt kê các tệp đầu vào khi dựng bridge.
     return _bridge_binary.source_bridge_inputs(_ns=_THIS_MODULE)
 
 
-def _source_bridge_is_stale(binary: Path) -> bool:
+def _source_bridge_is_stale(binary: Path) -> bool:  # Kiểm tra bridge cần dựng lại.
     return _bridge_binary.source_bridge_is_stale(binary, _ns=_THIS_MODULE)
 
 
-def _normalize_bridge_digest(value: str) -> str:
+def _normalize_bridge_digest(value: str) -> str:  # Chuẩn hóa mã băm SHA-256 của bridge.
     return _bridge_binary.normalize_bridge_digest(value)
 
 
-def _release_version_and_digest(binary_name: str) -> tuple[str, str]:
+def _release_version_and_digest(
+    binary_name: str,
+) -> tuple[str, str]:  # Lấy phiên bản và SHA-256 theo tên tệp phát hành.
     return _bridge_binary.release_version_and_digest(binary_name, _ns=_THIS_MODULE)
 
 
-def _validate_https_download_url(url: str) -> None:
+def _validate_https_download_url(url: str) -> None:  # Kiểm tra miền và HTTPS khi tải.
     _bridge_binary.validate_https_download_url(url)
 
 
-def _sha256_file(path: Path) -> str:
+def _sha256_file(path: Path) -> str:  # Tính SHA-256 theo từng khối dữ liệu.
     return _bridge_binary.sha256_file(path)
 
 
-def _platform_bridge_asset() -> tuple[str, str]:
+def _platform_bridge_asset() -> tuple[str, str]:  # Chọn tệp bridge cho máy hiện tại.
     return _bridge_binary.platform_bridge_asset()
 
 
-def _verify_bridge_checksum(path: Path, *, explicit_binary: bool = False) -> None:
+def _verify_bridge_checksum(
+    path: Path, *, explicit_binary: bool = False
+) -> None:  # Đối chiếu SHA-256 với mã băm tin cậy.
     _bridge_binary.verify_bridge_checksum(
         path, explicit_binary=explicit_binary, _ns=_THIS_MODULE
     )
 
 
-def _verify_managed_binary(path: Path) -> None:
+def _verify_managed_binary(path: Path) -> None:  # Xác minh và cấp quyền chạy nếu cần.
     _bridge_binary.verify_managed_binary(path, _ns=_THIS_MODULE)
 
 
 def _release_asset(
     assets: object, release_tag: str, name: str
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None]:  # Lấy URL và mã băm nếu có cho tệp đã chọn.
     return _bridge_binary.release_asset(assets, release_tag, name, _ns=_THIS_MODULE)
 
 
-def _verify_release_manifest(url: str, binary_name: str, expected_sha256: str) -> None:
+def _verify_release_manifest(
+    url: str, binary_name: str, expected_sha256: str
+) -> None:  # Kiểm tra mã băm của bridge trong SHA256SUMS.
     _bridge_binary.verify_release_manifest(
         url, binary_name, expected_sha256, _ns=_THIS_MODULE
     )
 
 
-def _download_bridge(target_path: Path, *, verify_manifest: bool = False) -> None:
+def _download_bridge(
+    target_path: Path, *, verify_manifest: bool = False
+) -> None:  # Tải và xác minh bridge trước khi thay tệp cũ.
     _bridge_binary.download_bridge(
         target_path, verify_manifest=verify_manifest, _ns=_THIS_MODULE
     )
 
 
-def _resolve_binary() -> Path:
+def _resolve_binary() -> Path:  # Tìm hoặc tải bản bridge phù hợp cho listener.
     return _bridge_binary.resolve_binary(_ns=_THIS_MODULE)
 
 
@@ -265,7 +273,7 @@ class listeningE2EEEvent:
         on_connection_state: Callable[[dict[str, Any]], None] | None = None,
         proxy: str | None = None,
         metrics: BotMetrics | None = None,
-    ) -> None:
+    ) -> None:  # Chuẩn bị cấu hình và trạng thái của listener.
         self.dataFB = dataFB
         self.log_level = log_level
         self.device_path = device_path
@@ -310,7 +318,7 @@ class listeningE2EEEvent:
 
     # ------------------------------------------------------------------
     @staticmethod
-    def _fresh_body() -> dict[str, Any]:
+    def _fresh_body() -> dict[str, Any]:  # Tạo bộ trường trống cho từng tin nhắn.
         return {
             "body": None,
             "timestamp": 0,
@@ -324,16 +332,16 @@ class listeningE2EEEvent:
 
     def on_message(
         self, fn: Callable[[dict[str, Any]], None]
-    ) -> Callable[[dict[str, Any]], None]:
+    ) -> Callable[[dict[str, Any]], None]:  # Đăng ký callback nhận sự kiện công khai.
         self._on_message = fn
         return fn
 
     @property
-    def connection_state(self) -> str:
+    def connection_state(self) -> str:  # Trả về tên trạng thái kết nối hiện tại.
         return str(self.connection_status["state"])
 
     @property
-    def connection_status(self) -> dict[str, Any]:
+    def connection_status(self) -> dict[str, Any]:  # Ưu tiên lỗi dừng khi báo kết nối.
         status = self._connection_tracker.snapshot()
         reason = self._terminal_reason
         if reason is not None and not self._stop.is_set():
@@ -347,7 +355,7 @@ class listeningE2EEEvent:
 
     def set_connection_state_callback(
         self, callback: Callable[[dict[str, Any]], None] | None
-    ) -> None:
+    ) -> None:  # Đặt hoặc gỡ callback theo dõi kết nối.
         self._connection_tracker.set_callback(callback)
 
     def _update_connection_state(
@@ -356,7 +364,7 @@ class listeningE2EEEvent:
         reason: str = "",
         attempt: int = 0,
         next_retry_in: float = 0.0,
-    ) -> None:
+    ) -> None:  # Đồng bộ trạng thái và số liệu kết nối.
         if (
             self._terminal_reason is not None
             and state != "stopped"
@@ -381,19 +389,19 @@ class listeningE2EEEvent:
                         current["state"], current["attempt"]
                     )
 
-    def get_last_seq_id(self):
+    def get_last_seq_id(self):  # Cập nhật số thứ tự cuối từ dữ liệu đã lưu.
         self.lastSeqID = self.fbt.get("last_seq_id")
         _safe_print(f"[{datetime.datetime.now()}] last_seq_id đã được cập nhật")
         return self.lastSeqID
 
     @property
-    def startup_timeout(self) -> float:
+    def startup_timeout(self) -> float:  # Tính hạn khởi động theo cấu hình E2EE.
         """Safety ceiling for callers; each bridge phase still owns its timeout."""
         return _BridgeProcess.startup_timeout(enable_e2ee=self.enable_e2ee)
 
     def wait_until_connected(
         self, timeout: float = 60.0, *, require_e2ee: bool = False
-    ) -> bool:
+    ) -> bool:  # Chờ các kênh sẵn sàng hoặc báo lỗi khởi động.
         """Đợi listener handshake xong trước khi gửi/đọc event.
 
         Trả False khi hết hạn hoặc listener dừng. Nếu bước khởi động đã
@@ -423,7 +431,7 @@ class listeningE2EEEvent:
                 self._readiness.wait(remaining)
 
     # ------------------------------------------------------------------
-    def _build_cookie_dict(self) -> dict[str, str]:
+    def _build_cookie_dict(self) -> dict[str, str]:  # Chọn cookie cho phiên bridge.
         return _bridge_cookies(self.dataFB["cookieFacebook"])
 
     # ------------------------------------------------------------------
@@ -432,7 +440,7 @@ class listeningE2EEEvent:
         *,
         cancelled: threading.Event | None = None,
         claimed: threading.Event | None = None,
-    ) -> None:
+    ) -> None:  # Chỉ cho phép khởi động listener một lần.
         """Claim this single-use listener before mutating lifecycle state."""
         with self._lifecycle_lock:
             if cancelled is not None and cancelled.is_set():
@@ -460,7 +468,9 @@ class listeningE2EEEvent:
             self._update_connection_state("stopped", reason="stopped")
             raise BridgeError("listener start was cancelled")
 
-    def _on_startup_retry(self, reason: str, attempt: int, delay: float) -> None:
+    def _on_startup_retry(
+        self, reason: str, attempt: int, delay: float
+    ) -> None:  # Xóa cờ sẵn sàng và báo lịch thử kết nối lại.
         self._set_ready_flags(regular=False, e2ee=False)
         self._update_connection_state(
             "reconnecting",
@@ -469,7 +479,7 @@ class listeningE2EEEvent:
             next_retry_in=delay,
         )
 
-    def _latch_terminal(self, reason: str) -> None:
+    def _latch_terminal(self, reason: str) -> None:  # Ghi lỗi và báo các luồng chờ.
         # Reader hoặc watchdog chỉ xóa readiness và báo trạng thái ngay.
         # Callback của ứng dụng vẫn chạy trong poll loop.
         with self._readiness:
@@ -484,7 +494,7 @@ class listeningE2EEEvent:
 
     def _set_ready_flags(
         self, *, regular: bool | None = None, e2ee: bool | None = None
-    ) -> bool:
+    ) -> bool:  # Cập nhật cờ sẵn sàng của từng kênh kết nối.
         with self._readiness:
             if self._stop.is_set() or self._terminal_reason is not None:
                 return False
@@ -504,7 +514,7 @@ class listeningE2EEEvent:
         *,
         _cancelled: threading.Event | None = None,
         _claimed: threading.Event | None = None,
-    ) -> None:
+    ) -> None:  # Mở bridge và nhận sự kiện trên luồng hiện tại.
         """Khởi động bridge subprocess + connect Messenger (blocking poll loop).
 
         Startup fail closed nếu protocol/version hoặc transport E2EE không sẵn
@@ -594,7 +604,7 @@ class listeningE2EEEvent:
                 bridge.close()
             raise
 
-    async def connect_mqtt(self) -> None:
+    async def connect_mqtt(self) -> None:  # Chạy listener và chờ dừng nếu bị hủy.
         """Chạy poll loop ngoài event loop và join worker khi bị hủy.
 
         Bridge/RPC I/O có timeout riêng; cancellation đợi worker thoát thay vì
@@ -614,10 +624,10 @@ class listeningE2EEEvent:
             await finish_listener_worker(worker, self.stop if owns_listener else None)
             raise
 
-    def stop(self) -> None:
+    def stop(self) -> None:  # Dừng listener và chuyển sang trạng thái stopped.
         self._stop_listener(preserve_state=False)
 
-    def _stop_listener(self, *, preserve_state: bool) -> None:
+    def _stop_listener(self, *, preserve_state: bool) -> None:  # Báo dừng, đóng bridge.
         with self._readiness:
             self._stop.set()
             self._startup_done.set()
@@ -634,7 +644,7 @@ class listeningE2EEEvent:
     # ------------------------------------------------------------------
     def _apply_bridge_state(
         self, state: dict[str, Any], *, generation_recovering: bool
-    ) -> bool:
+    ) -> bool:  # Đồng bộ hai kênh theo trạng thái phục hồi bridge.
         """Áp dụng trạng thái nội bộ và trả về cờ chờ handshake của bridge."""
         marker = state.get("generationRecovering")
         if isinstance(marker, bool):
@@ -679,7 +689,7 @@ class listeningE2EEEvent:
         )
         return generation_recovering
 
-    def _handle_bridge_fatal(self, evt: dict[str, Any]) -> None:
+    def _handle_bridge_fatal(self, evt: dict[str, Any]) -> None:  # Báo lỗi dừng bridge.
         self._set_ready_flags(regular=False, e2ee=False)
         reason = _safe_fatal_reason(evt.get("reason"))
         self._update_connection_state(
@@ -702,7 +712,9 @@ class listeningE2EEEvent:
             raise BridgeError("bridge watchdog exhausted its retry budget")
         raise BridgeError(f"bridge watchdog stopped ({reason})")
 
-    def _apply_disconnect(self, evt: dict[str, Any]) -> BridgeError | None:
+    def _apply_disconnect(
+        self, evt: dict[str, Any]
+    ) -> BridgeError | None:  # Quyết định thử lại hay báo lỗi sau khi mất kết nối.
         data = evt.get("data") or {}
         if data.get("isE2EE") is True:
             self._set_ready_flags(e2ee=False)
@@ -730,7 +742,7 @@ class listeningE2EEEvent:
 
     def _apply_connection_event(
         self, evt: dict[str, Any], *, generation_recovering: bool
-    ) -> tuple[bool, BridgeError | None]:
+    ) -> tuple[bool, BridgeError | None]:  # Cập nhật kết nối trước khi gọi callback.
         """Cập nhật hai kênh trước callback, giữ lỗi terminal cho sau callback."""
         event_type = evt.get("type")
         if event_type == "closed":
@@ -753,7 +765,9 @@ class listeningE2EEEvent:
             )
         return generation_recovering, None
 
-    def _poll_loop(self, bridge: _BridgeProcess | None = None) -> None:
+    def _poll_loop(
+        self, bridge: _BridgeProcess | None = None
+    ) -> None:  # Đọc theo thứ tự và chuyển tiếp sự kiện công khai.
         """Đọc sự kiện theo FIFO, chỉ chuyển sự kiện công khai cho ứng dụng."""
         if bridge is None:
             with self._lifecycle_lock:
@@ -800,7 +814,7 @@ class listeningE2EEEvent:
             )
 
     # ------------------------------------------------------------------
-    def _dispatch(self, evt: dict[str, Any]) -> None:
+    def _dispatch(self, evt: dict[str, Any]) -> None:  # Lọc tin trùng rồi gọi callback.
         etype = evt.get("type")
         data = evt.get("data") or {}
 
@@ -844,7 +858,9 @@ class listeningE2EEEvent:
                     f"{type(exc).__name__} ({detail})"
                 )
 
-    def _is_duplicate_message(self, data: dict[str, Any], *, regular: bool) -> bool:
+    def _is_duplicate_message(
+        self, data: dict[str, Any], *, regular: bool
+    ) -> bool:  # Phân biệt tin trùng với bản bổ sung sau upsert.
         message_id = data.get("id")
         if not isinstance(message_id, (str, int)) or isinstance(message_id, bool):
             return False
@@ -877,7 +893,9 @@ class listeningE2EEEvent:
         return False
 
     @staticmethod
-    def _message_content_digest(data: dict[str, Any]) -> bytes:
+    def _message_content_digest(
+        data: dict[str, Any],
+    ) -> bytes:  # Băm nội dung và dữ liệu trả lời để so tin.
         # Insert có thể bổ sung ảnh hoặc tin được trả lời dù chữ giữ nguyên.
         content = (
             data.get("text") or "",
@@ -889,7 +907,7 @@ class listeningE2EEEvent:
             digest.update(chunk.encode("utf-8"))
         return digest.digest()
 
-    def _populate_regular(self, msg: dict[str, Any]) -> None:
+    def _populate_regular(self, msg: dict[str, Any]) -> None:  # Nạp tin và xóa JID cũ.
         body = self._fresh_body()
         body["body"] = msg.get("text")
         body["timestamp"] = msg.get("timestampMs", 0)
@@ -910,7 +928,7 @@ class listeningE2EEEvent:
         self.bodyResults = body
         self.e2eeBodyResults = {"chatJid": None, "senderJid": None}
 
-    def _populate_e2ee(self, msg: dict[str, Any]) -> None:
+    def _populate_e2ee(self, msg: dict[str, Any]) -> None:  # Nạp tin E2EE kèm các JID.
         body = self._fresh_body()
         body["body"] = msg.get("text")
         body["timestamp"] = msg.get("timestampMs", 0)
@@ -934,7 +952,7 @@ class listeningE2EEEvent:
 
     # ------------------------------------------------------------------
     # Helper sender APIs
-    def _require_bridge(self) -> _BridgeProcess:
+    def _require_bridge(self) -> _BridgeProcess:  # Lấy bridge nếu listener chưa dừng.
         with self._lifecycle_lock:
             bridge = self._bridge
             stopped = self._stop.is_set()
@@ -943,7 +961,7 @@ class listeningE2EEEvent:
         return bridge
 
     @property
-    def actions(self) -> BridgeActions:
+    def actions(self) -> BridgeActions:  # Tạo bộ thao tác cho bridge của listener.
         """Trả về BridgeActions gắn với tiến trình bridge đang hoạt động."""
         from _messaging._bridge_actions import BridgeActions
 
@@ -951,7 +969,7 @@ class listeningE2EEEvent:
 
     def send_message_blocking(
         self, thread_id: int, text: str, reply_to_id: str = ""
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tin thường và chờ phản hồi từ bridge.
         bridge = self._require_bridge()
         opts: dict[str, Any] = {"threadId": thread_id, "text": text}
         if reply_to_id:
@@ -960,7 +978,7 @@ class listeningE2EEEvent:
 
     async def send_message(
         self, thread_id: int, text: str, reply_to_id: str = ""
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi hoặc trả lời tin theo ID cuộc trò chuyện.
         bridge = self._require_bridge()
         opts: dict[str, Any] = {"threadId": thread_id, "text": text}
         if reply_to_id:
@@ -973,7 +991,7 @@ class listeningE2EEEvent:
         text: str,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tin E2EE và chờ phản hồi từ bridge.
         bridge = self._require_bridge()
         return bridge.call_blocking(
             "sendE2EEMessage",
@@ -991,7 +1009,7 @@ class listeningE2EEEvent:
         text: str,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi hoặc trả lời tin E2EE theo JID.
         bridge = self._require_bridge()
         return await bridge.call(
             "sendE2EEMessage",

@@ -33,7 +33,7 @@ GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 
 def _build_request(
     dataFB: dict[str, Any], newName: str, newUsername: str
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gắn tên và tên người dùng vào yêu cầu tạo hồ sơ.
     data_form = formAll(dataFB, "AdditionalProfileCreateMutation", 4699419010168408)
     data_form["variables"] = json.dumps(
         {
@@ -50,7 +50,7 @@ def _build_request(
     return data_form
 
 
-def _parse_response(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_response(payload: dict[str, Any]) -> dict[str, Any]:  # Kiểm tra ID hồ sơ.
     node, message = mutation_node(payload, "additional_profile_create")
     profile = node.get("profile")
     if not isinstance(profile, dict) or not has_id(profile.get("id")):
@@ -68,7 +68,7 @@ async def func(
     newUsername: str,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tạo trang cá nhân bổ sung cho tài khoản.
     try:
         payload = await post_form_json_async(
             GRAPHQL_URL,

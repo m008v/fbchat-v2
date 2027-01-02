@@ -57,7 +57,7 @@ class _WriteRequest:
     send_deadline: tuple[float, int] | None = None
     method: str = ""
 
-    def expired(self) -> bool:
+    def expired(self) -> bool:  # So hạn gửi với giờ hệ thống và đồng hồ đơn điệu.
         if self.send_deadline is None:
             return False
         monotonic_deadline, unix_ms = self.send_deadline
@@ -101,7 +101,7 @@ class _BridgeRPCProcess:
         log_stderr: bool = False,
         command: Sequence[str] | None = None,
         reconnect_policy: ReconnectPolicy | None = None,
-    ) -> None:
+    ) -> None:  # Tạo hàng đợi RPC và khởi chạy bridge.
         self.events = _BridgeEventQueue(maxsize=self.MAX_EVENT_QUEUE_SIZE)
         self._event_queue_lock = threading.Lock()
         self._terminal_reason: str | None = None
@@ -147,7 +147,7 @@ class _BridgeRPCProcess:
         self._spawn()
 
     @property
-    def dropped_event_count(self) -> int:
+    def dropped_event_count(self) -> int:  # Đếm sự kiện bị loại vì hàng đợi đầy.
         """Số event cũ đã bị loại để giữ queue bridge có giới hạn."""
         with self._event_queue_lock:
             return self._dropped_event_count
@@ -159,7 +159,7 @@ class _BridgeRPCProcess:
         probe_revision: int | None = None,
         origin: tuple[subprocess.Popen[bytes], int] | None = None,
         require_live: bool = False,
-    ) -> None:
+    ) -> None:  # Lọc sự kiện cũ và bảo toàn tín hiệu dừng.
         """Khi đầy, loại event cũ nhất để reader tiếp tục xử lý phản hồi RPC."""
         # Sender độc lập tắt retry lúc khởi tạo nhưng không có poll loop.
         policy = self._reconnect_policy if self._on_terminal is not None else None
@@ -209,7 +209,7 @@ class _BridgeRPCProcess:
                 file=sys.stderr,
             )
 
-    def _spawn(self) -> int:
+    def _spawn(self) -> int:  # Chạy bridge mới với các luồng đọc ghi riêng.
         """Spawn một generation mới và gắn reader vào đúng process đó."""
         if self._stop_event.is_set():
             raise BridgeError("bridge process is closing")
@@ -279,7 +279,7 @@ class _BridgeRPCProcess:
     def _fail_queued_writes(
         requests: Queue[_WriteRequest | None],
         error: BaseException,
-    ) -> None:
+    ) -> None:  # Báo lỗi cho các lệnh còn chờ ghi.
         while True:
             try:
                 queued = requests.get_nowait()
@@ -288,7 +288,7 @@ class _BridgeRPCProcess:
             if queued is not None and not queued.cancelled.is_set():
                 queued.result.put(error)
 
-    def _lease_allows(self, method: str) -> bool:
+    def _lease_allows(self, method: str) -> bool:  # Kiểm tra quyền ghi theo lease.
         return (
             method not in _MUTATING_METHODS
             or self._send_permitted is None
@@ -301,7 +301,7 @@ class _BridgeRPCProcess:
         generation: int,
         requests: Queue[_WriteRequest | None],
         write_lock: threading.Lock,
-    ) -> None:
+    ) -> None:  # Ghi tuần tự từng dòng RPC vào stdin của bridge.
         assert proc.stdin is not None
         while True:
             request = requests.get()
@@ -378,11 +378,13 @@ class _BridgeRPCProcess:
 
     def _is_current_generation(
         self, proc: subprocess.Popen[bytes], generation: int
-    ) -> bool:
+    ) -> bool:  # Đối chiếu tiến trình và số thế hệ.
         with self._state_lock:
             return self._proc is proc and self._generation == generation
 
-    def _taint_generation(self, proc: subprocess.Popen[bytes], generation: int) -> None:
+    def _taint_generation(
+        self, proc: subprocess.Popen[bytes], generation: int
+    ) -> None:  # Chặn RPC mới khi kết quả lệnh trước chưa rõ.
         """Fail-fast new RPCs after an uncertain write/response outcome."""
         with self._state_lock:
             if (
@@ -400,7 +402,7 @@ class _BridgeRPCProcess:
         proc: subprocess.Popen[bytes],
         generation: int,
         writer_queue: Queue[_WriteRequest | None],
-    ) -> None:
+    ) -> None:  # Tách sự kiện và phản hồi RPC từ stdout.
         assert proc.stdout is not None
         try:
             for raw in proc.stdout:
@@ -463,7 +465,7 @@ class _BridgeRPCProcess:
         proc: subprocess.Popen[bytes],
         generation: int,
         writer_queue: Queue[_WriteRequest | None],
-    ) -> None:
+    ) -> None:  # Dừng luồng ghi và báo lỗi RPC của tiến trình cũ.
         # Mỗi reader giữ queue của chính generation đó. Reader cũ tuyệt đối
         # không được lấy queue global rồi vô tình dừng writer generation mới.
         self._taint_generation(proc, generation)
@@ -474,7 +476,9 @@ class _BridgeRPCProcess:
             origin=(proc, generation),
         )
 
-    def _snapshot_process(self) -> tuple[subprocess.Popen[bytes], int]:
+    def _snapshot_process(
+        self,
+    ) -> tuple[subprocess.Popen[bytes], int]:  # Lấy tiến trình còn chạy cùng số thế hệ.
         with self._state_lock:
             if self._closed or self._stop_event.is_set():
                 raise BridgeError("bridge process is closing")
@@ -484,7 +488,7 @@ class _BridgeRPCProcess:
                 raise BridgeError("bridge process is not running")
             return proc, generation
 
-    def _begin_recovery_transaction(self) -> None:
+    def _begin_recovery_transaction(self) -> None:  # Chờ hết RPC rồi bắt đầu phục hồi.
         owner = threading.get_ident()
         with self._rpc_condition:
             while (
@@ -498,7 +502,7 @@ class _BridgeRPCProcess:
             self._recovery_owner = owner
             self._recovery_depth += 1
 
-    def _end_recovery_transaction(self) -> None:
+    def _end_recovery_transaction(self) -> None:  # Mở lại RPC sau lượt phục hồi cuối.
         owner = threading.get_ident()
         with self._rpc_condition:
             if self._recovery_owner != owner or self._recovery_depth <= 0:
@@ -511,7 +515,7 @@ class _BridgeRPCProcess:
     # ------------------------------------------------------------------
     def call_blocking(
         self, method: str, params: Optional[dict] = None, timeout: float = 60.0
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Kiểm tra quyền và chờ RPC trong thời hạn.
         if timeout <= 0:
             raise ValueError("RPC timeout must be greater than zero")
         deadline = time.monotonic() + timeout
@@ -572,7 +576,7 @@ class _BridgeRPCProcess:
 
     def _call_blocking_impl(
         self, method: str, params: Optional[dict], timeout: float
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Dùng chung hạn chờ ghi và nhận phản hồi.
         if timeout <= 0:
             raise ValueError("RPC timeout must be greater than zero")
         started = time.monotonic()
@@ -620,7 +624,7 @@ class _BridgeRPCProcess:
         generation: int,
         request_id: int,
         request: _WriteRequest,
-    ) -> Queue[dict[str, Any]]:
+    ) -> Queue[dict[str, Any]]:  # Đăng ký nơi nhận rồi xếp hàng lệnh RPC.
         # Reader có thể đã dừng writer trong lúc mã hóa JSON, dù watchdog
         # chưa kịp thay tiến trình. Không xếp yêu cầu sau tín hiệu dừng.
         with self._state_lock:
@@ -648,11 +652,13 @@ class _BridgeRPCProcess:
         method: str,
         params: Optional[dict] = None,
         timeout: float = 60.0,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Chạy RPC ở luồng riêng để tránh chặn asyncio.
         """Chờ JSON-RPC trong worker thread để không chặn event loop."""
         return await asyncio.to_thread(self.call_blocking, method, params, timeout)
 
-    def _validate_contract(self, *, health_probe: bool = False) -> dict[str, Any]:
+    def _validate_contract(
+        self, *, health_probe: bool = False
+    ) -> dict[str, Any]:  # Gọi hello để kiểm tra tương thích với bridge.
         call = self._call_blocking_impl if health_probe else self.call_blocking
         timeout = self.HEALTH_RPC_TIMEOUT if health_probe else self.CONTRACT_TIMEOUT
         hello = call("hello", None, timeout)
@@ -665,7 +671,9 @@ class _BridgeRPCProcess:
         )
         return hello
 
-    def _wait_for_connection(self, *, require_e2ee: bool, timeout: float) -> None:
+    def _wait_for_connection(
+        self, *, require_e2ee: bool, timeout: float
+    ) -> None:  # Chờ các kênh yêu cầu sẵn sàng trong thời hạn.
         deadline = time.monotonic() + timeout
         while not self._stop_event.is_set():
             if self._terminal_reason:
@@ -703,7 +711,7 @@ class _BridgeRPCProcess:
         enable_e2ee: bool,
         reconnect_policy: ReconnectPolicy | None = None,
         on_retry: Callable[[str, int, float], None] | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Khởi tạo client và kết nối các kênh đã chọn.
         """Validate contract and establish every requested transport."""
         if reconnect_policy is not None:
             # An explicit policy opts into the structured status contract.
@@ -717,7 +725,7 @@ class _BridgeRPCProcess:
         finally:
             self._end_recovery_transaction()
 
-    def _replace_generation(self) -> None:
+    def _replace_generation(self) -> None:  # Khởi chạy bridge thay tiến trình lỗi.
         with self._state_lock:
             failed_proc = self._proc
         self._terminate_process(failed_proc)
@@ -725,7 +733,9 @@ class _BridgeRPCProcess:
         self._client_initialized = False
         self._new_client_started = False
 
-    def _generation_requires_replacement(self) -> bool:
+    def _generation_requires_replacement(
+        self,
+    ) -> bool:  # Phát hiện bridge đã dừng hoặc hết hạn chờ RPC.
         with self._state_lock:
             proc = self._proc
             generation = self._generation
@@ -735,7 +745,7 @@ class _BridgeRPCProcess:
             return self._timed_out_generation == generation
 
     @classmethod
-    def startup_timeout(cls, *, enable_e2ee: bool) -> float:
+    def startup_timeout(cls, *, enable_e2ee: bool) -> float:  # Tính hạn chờ khởi động.
         """Hard ceiling above the sum of bounded startup phases."""
         timeout = (
             cls.CONTRACT_TIMEOUT
@@ -754,7 +764,7 @@ class _BridgeRPCProcess:
         *,
         graceful_timeout: float = 1.0,
         send_eof: bool = False,
-    ) -> None:
+    ) -> None:  # Dừng tiến trình, đóng pipe và báo lỗi RPC còn chờ.
         with self._state_lock:
             current = getattr(self, "_proc", None) is proc
             generation = self._generation if current else None
@@ -791,7 +801,7 @@ class _BridgeRPCProcess:
                 self._pending.fail("bridge terminated", generation=generation)
 
     # ------------------------------------------------------------------
-    def close(self) -> None:
+    def close(self) -> None:  # Đóng bridge, chờ watchdog và giải phóng RPC.
         with self._state_lock:
             if self._closed:
                 return

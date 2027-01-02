@@ -73,7 +73,7 @@ class _SearchRateLimiter:
         global_limit: int,
         window_seconds: float,
         clock: Callable[[], float] = time.monotonic,
-    ) -> None:
+    ) -> None:  # Đặt hạn mức tìm kiếm chung và theo người gửi.
         if per_sender_limit <= 0 or global_limit <= 0 or window_seconds <= 0:
             raise ValueError("Giới hạn /search phải lớn hơn 0.")
         self._per_sender_limit = per_sender_limit
@@ -84,11 +84,11 @@ class _SearchRateLimiter:
         self._sender_requests: dict[str, deque[float]] = {}
 
     @staticmethod
-    def _prune(requests: deque[float], cutoff: float) -> None:
+    def _prune(requests: deque[float], cutoff: float) -> None:  # Bỏ lượt đã hết hạn.
         while requests and requests[0] <= cutoff:
             requests.popleft()
 
-    def check(self, sender_id: str) -> str | None:
+    def check(self, sender_id: str) -> str | None:  # Xét hạn mức trước khi tìm kiếm.
         """Reserve one request, or return the quota scope that rejected it."""
         now = self._clock()
         cutoff = now - self._window_seconds
@@ -116,7 +116,7 @@ class _SearchRateLimiter:
         return None
 
 
-def load_config() -> dict[str, Any]:
+def load_config() -> dict[str, Any]:  # Đọc cấu hình hoặc tạo tệp mẫu riêng tư.
     """Đọc config và tạo template an toàn nếu chưa tồn tại."""
     if not CONFIG_PATH.exists():
         template = {
@@ -149,7 +149,7 @@ def load_config() -> dict[str, Any]:
     return config
 
 
-def is_valid_datafb(dataFB: object) -> bool:
+def is_valid_datafb(dataFB: object) -> bool:  # Kiểm tra ID và dữ liệu phiên bắt buộc.
     if not isinstance(dataFB, dict):
         return False
     facebook_id = str(dataFB.get("FacebookID") or "").strip()
@@ -159,7 +159,7 @@ def is_valid_datafb(dataFB: object) -> bool:
     )
 
 
-def log(tag: str, message: str) -> None:
+def log(tag: str, message: str) -> None:  # In nhật ký kể cả khi bảng mã thiếu ký tự.
     line = f"[{datetime.now():%H:%M:%S}] [{tag}] {message}"
     try:
         print(line)
@@ -181,7 +181,7 @@ class SimpleBot:
         log_message_content: bool = False,
         debug_errors: bool = False,
         http_client: httpx.AsyncClient | None = None,
-    ) -> None:
+    ) -> None:  # Chuẩn bị listener, hàng đợi và bộ lệnh.
         self.dataFB = dataFB
         self.prefix = prefix
         self.admins = {str(admin_id) for admin_id in admins or []}
@@ -210,7 +210,7 @@ class SimpleBot:
             "unsend": self._cmd_unsend,
         }
 
-    async def run(self) -> None:
+    async def run(self) -> None:  # Chạy bot và dừng listener khi thoát.
         log("bot", "Đang khởi động transport E2EE bắt buộc.")
         loop = asyncio.get_running_loop()
         self.listener.on_message(
@@ -229,7 +229,9 @@ class SimpleBot:
         finally:
             await self._shutdown_listener(listener_task)
 
-    async def _wait_until_ready(self, listener_task: asyncio.Task[None]) -> None:
+    async def _wait_until_ready(
+        self, listener_task: asyncio.Task[None]
+    ) -> None:  # Chờ E2EE sẵn sàng kể cả khi đang kết nối lại.
         while True:
             ready = await asyncio.to_thread(
                 self.listener.wait_until_connected,
@@ -245,7 +247,9 @@ class SimpleBot:
                 raise RuntimeError("E2EE listener chưa sẵn sàng trước timeout.")
             log("bot", "Mạng chưa sẵn sàng; listener đang tự nối lại.")
 
-    async def _consume_events(self, listener_task: asyncio.Task[None]) -> None:
+    async def _consume_events(
+        self, listener_task: asyncio.Task[None]
+    ) -> None:  # Đọc hàng đợi và chuyển tin đến bộ xử lý.
         while True:
             if listener_task.done():
                 listener_task.result()
@@ -255,12 +259,14 @@ class SimpleBot:
             if message is not None:
                 await self._dispatch(message)
 
-    def run_blocking(self) -> None:
+    def run_blocking(self) -> None:  # Chạy bot từ mã đồng bộ.
         """Wrapper CLI tương thích; trong ứng dụng async hãy await run()."""
         asyncio.run(self.run())
 
     @staticmethod
-    def _log_connection_status(status: dict[str, Any]) -> None:
+    def _log_connection_status(
+        status: dict[str, Any],
+    ) -> None:  # Ghi trạng thái kết nối đã nhận diện.
         state = status.get("state")
         if isinstance(state, str) and state in {
             "starting",
@@ -272,7 +278,9 @@ class SimpleBot:
         }:
             log("transport", state)
 
-    async def _shutdown_listener(self, listener_task: asyncio.Task[None]) -> None:
+    async def _shutdown_listener(
+        self, listener_task: asyncio.Task[None]
+    ) -> None:  # Dừng listener và hủy tác vụ nếu quá hạn.
         """Dừng bridge E2EE và chờ task listener thoát gọn."""
         try:
             # Luồng mặc định có thể đang chờ chính tín hiệu dừng này.
@@ -299,7 +307,7 @@ class SimpleBot:
 
     def _forward_listener_event(
         self, loop: asyncio.AbstractEventLoop, event: dict[str, Any]
-    ) -> None:
+    ) -> None:  # Lọc sự kiện rồi chuyển về vòng lặp asyncio.
         """Lọc event ngay trên listener thread trước khi chạm asyncio queue."""
         if not isinstance(event, dict):
             return
@@ -311,7 +319,7 @@ class SimpleBot:
             if self.debug_errors:
                 log("queue", "Bỏ qua event vì asyncio loop đã đóng.")
 
-    def _queue_event(self, event: dict[str, Any]) -> None:
+    def _queue_event(self, event: dict[str, Any]) -> None:  # Ưu tiên tin mới khi đầy.
         event_type = event.get("type")
         if event_type not in MESSAGE_EVENT_TYPES:
             # Control event được xử lý ngay trên event loop, còn
@@ -334,7 +342,7 @@ class SimpleBot:
                     f"{self._dropped_message_events} event cũ (không log nội dung).",
                 )
 
-    def _remember_message_id(self, message_id: str) -> bool:
+    def _remember_message_id(self, message_id: str) -> bool:  # Nhớ ID để lọc tin trùng.
         """Ghi nhận ID hợp lệ; trả về False nếu event đã được xử lý."""
         if message_id in self._recent_message_id_set:
             return False
@@ -345,13 +353,17 @@ class SimpleBot:
         self._recent_message_id_set.add(message_id)
         return True
 
-    async def _get_event(self, timeout: float | None = None) -> dict[str, Any] | None:
+    async def _get_event(
+        self, timeout: float | None = None
+    ) -> dict[str, Any] | None:  # Chờ sự kiện, trả về None khi quá hạn.
         try:
             return await asyncio.wait_for(self._event_queue.get(), timeout=timeout)
         except asyncio.TimeoutError:
             return None
 
-    def _message_from_event(self, event: dict[str, Any]) -> dict[str, Any] | None:
+    def _message_from_event(
+        self, event: dict[str, Any]
+    ) -> dict[str, Any] | None:  # Chuẩn hóa tin và ghi nhận trạng thái bridge.
         event_type = event.get("type")
         raw_data = event.get("data")
         data = raw_data if isinstance(raw_data, dict) else {}
@@ -392,7 +404,7 @@ class SimpleBot:
             "raw": data,
         }
 
-    async def _dispatch(self, message: dict[str, Any]) -> None:
+    async def _dispatch(self, message: dict[str, Any]) -> None:  # Lọc trùng, chạy lệnh.
         message_id = str(message.get("messageID") or "").strip()
         body = message.get("body")
         sender_id = str(message.get("userID") or "").strip()
@@ -445,7 +457,9 @@ class SimpleBot:
                     "bật debug_errors để xem chi tiết.",
                 )
 
-    def _parse_command(self, body: str) -> tuple[str, str] | None:
+    def _parse_command(
+        self, body: str
+    ) -> tuple[str, str] | None:  # Tách lệnh và phần đối số.
         if not body.startswith(self.prefix):
             return None
         parts = body[len(self.prefix) :].strip().split(maxsplit=1)
@@ -453,14 +467,14 @@ class SimpleBot:
             return None
         return parts[0].lower(), parts[1] if len(parts) > 1 else ""
 
-    def _content_for_log(self, content: str) -> str:
+    def _content_for_log(self, content: str) -> str:  # Ẩn tin trong log theo cấu hình.
         if self.log_message_content:
             return repr(content)
         return f"<redacted length={len(content)}>"
 
     def _log_send_result(
         self, result: Mapping[str, object], transport: str, content: str
-    ) -> str | None:
+    ) -> str | None:  # Ghi kết quả gửi và lấy ID tin có thể thu hồi.
         """Chỉ trả ID để thu hồi khi bridge xác nhận kết quả gửi."""
         if result.get("deliveryStatus") == DELIVERY_STATUS_UNKNOWN:
             log(
@@ -475,7 +489,9 @@ class SimpleBot:
         log("send", f"{transport} gửi thành công: {self._content_for_log(content)}")
         return str(message_id)
 
-    async def _reply(self, message: dict[str, Any], content: str) -> None:
+    async def _reply(
+        self, message: dict[str, Any], content: str
+    ) -> None:  # Trả lời tin gốc qua kênh E2EE hoặc thường.
         chat_jid = message.get("chatJid")
         if chat_jid:
             result = await self.listener.send_e2ee_message(
@@ -503,14 +519,18 @@ class SimpleBot:
         )
         self._log_send_result(result, "regular", content)
 
-    async def _cmd_ping(self, message: dict[str, Any], argument: str) -> None:
+    async def _cmd_ping(
+        self, message: dict[str, Any], argument: str
+    ) -> None:  # Trả lời pong kèm độ trễ nếu đo được.
         sent_ts = int(message.get("timestamp") or 0)
         latency = max(0, int(time.time() * 1000) - sent_ts) if sent_ts else None
         await self._reply(
             message, f"🏓 pong! ({latency} ms)" if latency is not None else "🏓 pong!"
         )
 
-    async def _cmd_help(self, message: dict[str, Any], argument: str) -> None:
+    async def _cmd_help(
+        self, message: dict[str, Any], argument: str
+    ) -> None:  # Liệt kê lệnh theo tiền tố của bot.
         prefix = self.prefix
         await self._reply(
             message,
@@ -523,7 +543,9 @@ class SimpleBot:
             f"• {prefix}unsend - thu hồi tin nhắn E2EE cuối của bot",
         )
 
-    async def _cmd_id(self, message: dict[str, Any], argument: str) -> None:
+    async def _cmd_id(
+        self, message: dict[str, Any], argument: str
+    ) -> None:  # Trả về ID hội thoại, người gửi và tin nhắn.
         await self._reply(
             message,
             f"🆔 type: {message.get('type')}\n"
@@ -534,12 +556,16 @@ class SimpleBot:
             f"messageID: {message.get('messageID')}",
         )
 
-    async def _cmd_echo(self, message: dict[str, Any], argument: str) -> None:
+    async def _cmd_echo(
+        self, message: dict[str, Any], argument: str
+    ) -> None:  # Lặp lại nội dung sau lệnh echo.
         await self._reply(
             message, argument or f"Cách dùng: {self.prefix}echo <nội dung>"
         )
 
-    async def _cmd_search(self, message: dict[str, Any], argument: str) -> None:
+    async def _cmd_search(
+        self, message: dict[str, Any], argument: str
+    ) -> None:  # Tìm người dùng và trả tối đa năm kết quả.
         query = " ".join(argument.split())
         if not query:
             await self._reply(message, f"Cách dùng: {self.prefix}search <từ khóa>")
@@ -578,7 +604,9 @@ class SimpleBot:
         )
         await self._reply(message, "\n".join(lines))
 
-    async def _cmd_unsend(self, message: dict[str, Any], argument: str) -> None:
+    async def _cmd_unsend(
+        self, message: dict[str, Any], argument: str
+    ) -> None:  # Cho phép admin thu hồi tin E2EE cuối của bot.
         sender_id = str(message.get("userID") or "")
         if not self.admins:
             await self._reply(message, "⛔ Lệnh này bị khóa vì chưa cấu hình admin.")
@@ -609,7 +637,7 @@ class SimpleBot:
         self._last_bot_message.pop(chat_jid, None)
 
 
-async def main() -> None:
+async def main() -> None:  # Mở phiên tài khoản rồi chạy bot mẫu.
     config = load_config()
     key = os.environ.get("FB_SESSION_KEY")
     cookies = os.environ.get("FB_COOKIES") or None
@@ -644,7 +672,7 @@ async def main() -> None:
         await bot.run()
 
 
-def main_blocking() -> None:
+def main_blocking() -> None:  # Chạy bot từ CLI và báo lỗi khởi động.
     configure_utf8_console()
     try:
         asyncio.run(main())

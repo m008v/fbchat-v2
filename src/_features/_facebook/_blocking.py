@@ -32,7 +32,7 @@ GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 
 def _build_request(
     dataFB: dict[str, Any], idUser: str | int, choiceInteract: str
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], str]:  # Chọn truy vấn chặn hoặc bỏ chặn.
     choice = str(choiceInteract).strip().lower()
     if choice == "block":
         friendly_name = "ProfileCometActionBlockUserMutation"
@@ -72,7 +72,9 @@ def _build_request(
     return data_form, choice
 
 
-def _parse_response(payload: dict[str, Any], choice: str) -> dict[str, Any]:
+def _parse_response(
+    payload: dict[str, Any], choice: str
+) -> dict[str, Any]:  # Kiểm tra kết quả chặn hoặc bỏ chặn.
     label = "Chặn" if choice == "block" else "Bỏ chặn"
     errors = payload.get("errors") or []
     message = (
@@ -100,7 +102,7 @@ def _parse_response(payload: dict[str, Any], choice: str) -> dict[str, Any]:
     }
 
 
-def _is_confirmed_node(value: Any) -> bool:
+def _is_confirmed_node(value: Any) -> bool:  # Loại kết quả lỗi hoặc chỉ có metadata.
     if not isinstance(value, dict) or not value:
         return False
     for field in ("success", "status"):
@@ -116,7 +118,7 @@ def _is_confirmed_node(value: Any) -> bool:
     )
 
 
-def _is_nonempty(value: Any) -> bool:
+def _is_nonempty(value: Any) -> bool:  # Loại giá trị rỗng, số 0 và False.
     if value is None or value is False:
         return False
     if isinstance(value, (dict, list, tuple, set, str)):
@@ -124,7 +126,7 @@ def _is_nonempty(value: Any) -> bool:
     return value != 0
 
 
-def _is_success_value(value: Any) -> bool:
+def _is_success_value(value: Any) -> bool:  # Loại các trạng thái báo thất bại.
     if value is None or value is False:
         return False
     if isinstance(value, str):
@@ -145,7 +147,7 @@ async def func(
     choiceInteract: str,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chặn hoặc bỏ chặn một người dùng.
     try:
         data_form, choice = _build_request(dataFB, idUser, choiceInteract)
         payload = await post_form_json_async(

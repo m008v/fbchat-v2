@@ -32,7 +32,7 @@ GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 
 def _build_request(
     dataFB: dict[str, Any], newContents: str, uploadPost: bool
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đặt nội dung tiểu sử và tùy chọn đăng bài.
     data_form = formAll(dataFB, "ProfileCometSetBioMutation", 6293552847364844)
     data_form["variables"] = json.dumps(
         {
@@ -51,7 +51,9 @@ def _build_request(
     return data_form
 
 
-def _parse_response(payload: dict[str, Any], new_contents: str) -> dict[str, Any]:
+def _parse_response(
+    payload: dict[str, Any], new_contents: str
+) -> dict[str, Any]:  # Đối chiếu tiểu sử trả về với nội dung mới.
     bio = (
         ((payload.get("data") or {}).get("profile_intro_card_set") or {}).get(
             "profile_intro_card"
@@ -73,7 +75,7 @@ async def func(
     uploadPost: bool = False,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Cập nhật tiểu sử trên trang cá nhân.
     try:
         payload = await post_form_json_async(
             GRAPHQL_URL,

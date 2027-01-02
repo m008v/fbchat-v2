@@ -34,7 +34,9 @@ from _core._utils import (
 _URL = "https://www.facebook.com/messaging/unsend_message/"
 
 
-def _build_request(messageID: str, dataFB: dict[str, Any]) -> dict[str, Any]:
+def _build_request(
+    messageID: str, dataFB: dict[str, Any]
+) -> dict[str, Any]:  # Kiểm tra ID và tạo yêu cầu thu hồi tin.
     if not str(messageID).strip():
         raise ValueError("messageID không được để trống.")
     data_form = formAll(dataFB, requireGraphql=False)
@@ -42,7 +44,7 @@ def _build_request(messageID: str, dataFB: dict[str, Any]) -> dict[str, Any]:
     return mainRequests(_URL, data_form, dataFB["cookieFacebook"])
 
 
-def _parse_response(text: str) -> dict[str, Any]:
+def _parse_response(text: str) -> dict[str, Any]:  # Đọc kết quả thu hồi tin nhắn.
     try:
         payload = parse_json_response(text, strip_for_loop_prefix=True)
     except (ValueError, TypeError) as exc:
@@ -64,7 +66,7 @@ async def func(
     dataFB: dict[str, Any],
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Thu hồi tin nhắn theo ID.
     response = await send_request_async(
         _build_request(messageID, dataFB), client=client
     )

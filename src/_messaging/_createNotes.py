@@ -52,13 +52,15 @@ _CREATE_NOTE = (
 _DELETE_NOTE = ("useMWInboxTrayDeleteNoteMutation", 9532619970198958)
 
 
-def _normalize_privacy(privacy: str | None) -> str:
+def _normalize_privacy(privacy: str | None) -> str:  # Chuẩn hóa quyền xem ghi chú.
     return PRIVACY_ALIASES.get(
         str(privacy or "FRIENDS").upper(), str(privacy or "FRIENDS").upper()
     )
 
 
-def _validate_note_field(field: str, value: object) -> dict[str, Any] | None:
+def _validate_note_field(
+    field: str, value: object
+) -> dict[str, Any] | None:  # Kiểm tra trường ghi chú là chuỗi không trống.
     if not isinstance(value, str):
         return {"error": 1, "messages": f"{field} must be a string."}
     if not value.strip():
@@ -68,7 +70,7 @@ def _validate_note_field(field: str, value: object) -> dict[str, Any] | None:
 
 def _parse_create_response(
     response: dict[str, Any], success_message: str, *, return_full_data: bool
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đọc xác nhận tạo ghi chú từ GraphQL.
     failure = graphql_error(response)
     if failure is not None:
         return failure
@@ -89,7 +91,7 @@ def _parse_create_response(
 
 def _parse_delete_response(
     response: dict[str, Any], success_message: str, *, return_full_data: bool
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Kiểm tra Facebook đã xác nhận xóa ghi chú.
     failure = graphql_error(response)
     if failure is not None:
         return failure
@@ -107,14 +109,16 @@ def _parse_delete_response(
     }
 
 
-def _positive_status(value: object, expected: str | None = None) -> bool:
+def _positive_status(
+    value: object, expected: str | None = None
+) -> bool:  # Nhận biết các giá trị báo thành công.
     if isinstance(value, str):
         status = value.strip().casefold()
         return status == expected or status in {"1", "true", "ok", "success"}
     return value is True or (type(value) is int and value == 1)
 
 
-def _mutation_failed(node: dict[str, Any]) -> bool:
+def _mutation_failed(node: dict[str, Any]) -> bool:  # Tìm dấu hiệu ghi chú bị từ chối.
     if "success" in node and not _positive_status(node["success"]):
         return True
     for field in (
@@ -132,7 +136,9 @@ def _mutation_failed(node: dict[str, Any]) -> bool:
     return False
 
 
-def _confirmed_mutation(value: object, expected: Literal["created", "deleted"]) -> bool:
+def _confirmed_mutation(
+    value: object, expected: Literal["created", "deleted"]
+) -> bool:  # Kiểm tra xác nhận tạo hoặc xóa ghi chú.
     # Only the payload and its status can confirm a write. Arbitrary nested
     # fields (especially error messages) are not evidence of success.
     if isinstance(value, dict) and "status" in value:
@@ -157,7 +163,7 @@ def _create_variables(
     privacy: str,
     *,
     text_field: Literal["text", "description"],
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đặt nội dung, quyền xem và thời hạn 24 giờ.
     # The legacy blocking call uses "description", the async API uses "text".
     return {
         "input": {
@@ -172,7 +178,9 @@ def _create_variables(
     }
 
 
-def _delete_variables(data_fb: dict[str, Any], note_id: str) -> dict[str, Any]:
+def _delete_variables(
+    data_fb: dict[str, Any], note_id: str
+) -> dict[str, Any]:  # Ghép ID tài khoản với ID ghi chú cần xóa.
     return {
         "input": {
             "client_mutation_id": generate_client_id(),
@@ -182,7 +190,9 @@ def _delete_variables(data_fb: dict[str, Any], note_id: str) -> dict[str, Any]:
     }
 
 
-def _checkNote_blocking(dataFB: dict[str, Any]) -> dict[str, Any]:
+def _checkNote_blocking(
+    dataFB: dict[str, Any],
+) -> dict[str, Any]:  # Đọc ghi chú hiện tại nếu có.
     """Kiểm tra note hiện tại của tài khoản đang đăng nhập."""
     response = post_graphql_blocking(
         dataFB, *_CHECK_NOTE, {"scale": 2}, retries=GRAPHQL_RETRIES
@@ -209,7 +219,7 @@ def _checkNote_blocking(dataFB: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------
 def _createNote_blocking(
     dataFB: dict[str, Any], text: str, privacy: str = "FRIENDS"
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tạo ghi chú đồng bộ và lấy trạng thái mới.
     """Tạo một note mới (mặc định tồn tại 24 giờ)."""
     invalid = _validate_note_field("Text", text)
     if invalid is not None:
@@ -232,7 +242,7 @@ def _createNote_blocking(
 def _deleteNote_blocking(
     dataFB: dict[str, Any],
     noteID: str,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Xóa đồng bộ ghi chú theo ID.
     """Xoá note theo ID."""
     invalid = _validate_note_field("noteID", noteID)
     if invalid is not None:
@@ -254,7 +264,7 @@ def _deleteNote_blocking(
 # ---------------------------------------------------------------------
 def _validate_recreate_input(
     old_note_id: object, new_text: object
-) -> dict[str, Any] | None:
+) -> dict[str, Any] | None:  # Kiểm tra ID và nội dung trước khi xóa.
     """Kiểm tra cả hai bước trước khi xoá vì không thể khôi phục note cũ."""
     return _validate_note_field("noteID", old_note_id) or _validate_note_field(
         "Text", new_text
@@ -263,7 +273,7 @@ def _validate_recreate_input(
 
 def _recreate_result(
     deleted: dict[str, Any], created: dict[str, Any]
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Ghi nhận bước xóa kể cả khi tạo mới thất bại.
     if created.get("error"):
         return {**created, "deleted": True}
 
@@ -278,7 +288,7 @@ def _recreate_result(
 
 
 @contextmanager
-def _mark_deleted_on_transport_error() -> Iterator[None]:
+def _mark_deleted_on_transport_error() -> Iterator[None]:  # Gắn cờ đã xóa vào lỗi.
     """Giữ nguyên lỗi transport và đánh dấu bước xoá đã được xác nhận."""
     try:
         yield
@@ -289,7 +299,7 @@ def _mark_deleted_on_transport_error() -> Iterator[None]:
 
 def re_createNote_blocking(
     dataFB: dict[str, Any], oldNoteID: str, newText: str, privacy: str = "FRIENDS"
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Thay ghi chú theo thứ tự xóa rồi tạo.
     """Xoá note cũ rồi tạo note mới."""
     invalid = _validate_recreate_input(oldNoteID, newText)
     if invalid is not None:
@@ -309,7 +319,9 @@ def re_createNote_blocking(
 # ---------------------------------------------------------------------
 
 
-async def checkNote(dataFB: dict[str, Any]) -> dict[str, Any]:
+async def checkNote(
+    dataFB: dict[str, Any],
+) -> dict[str, Any]:  # Kiểm tra tài khoản có ghi chú hay không.
     response = await post_graphql(
         dataFB, *_CHECK_NOTE, {"scale": 2}, retries=GRAPHQL_RETRIES
     )
@@ -335,7 +347,7 @@ async def checkNote(dataFB: dict[str, Any]) -> dict[str, Any]:
 
 async def createNote(
     dataFB: dict[str, Any], text: str, privacy: str = "FRIENDS"
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tạo ghi chú với quyền xem đã chọn.
     invalid = _validate_note_field("Text", text)
     if invalid is not None:
         return invalid
@@ -351,7 +363,9 @@ async def createNote(
     )
 
 
-async def deleteNote(dataFB: dict[str, Any], noteID: str) -> dict[str, Any]:
+async def deleteNote(
+    dataFB: dict[str, Any], noteID: str
+) -> dict[str, Any]:  # Xóa ghi chú theo ID và trả dữ liệu xác nhận.
     invalid = _validate_note_field("noteID", noteID)
     if invalid is not None:
         return invalid
@@ -369,7 +383,7 @@ async def deleteNote(dataFB: dict[str, Any], noteID: str) -> dict[str, Any]:
 
 async def recreateNote(
     dataFB: dict[str, Any], oldNoteID: str, newText: str, privacy: str = "FRIENDS"
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chỉ tạo bản mới khi đã xóa ghi chú cũ.
     invalid = _validate_recreate_input(oldNoteID, newText)
     if invalid is not None:
         return invalid
@@ -385,7 +399,7 @@ async def recreateNote(
 
 async def func(
     dataFB: dict[str, Any], action: str = "check", **kwargs: Any
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chọn thao tác kiểm tra, tạo, xóa hoặc thay ghi chú.
     action = (action or "check").lower()
     if action == "check":
         return await checkNote(dataFB)

@@ -66,7 +66,9 @@ class BotError(RuntimeError):
     """Lỗi vòng đời bot với thông báo đã chuẩn hóa."""
 
 
-def _validate_target(target: int | str, *, enable_e2ee: bool) -> bool:
+def _validate_target(
+    target: int | str, *, enable_e2ee: bool
+) -> bool:  # Phân biệt ID hội thoại thường với JID E2EE.
     """Trả về `True` nếu target là E2EE JID, `False` nếu là thread ID thường."""
     if type(target) is int and 0 < target < 2**63:
         return False
@@ -91,7 +93,7 @@ class MessengerBot:
         queue_size: int = 128,
         router: BotRouter | None = None,
         include_self_events: bool = False,
-    ) -> None:
+    ) -> None:  # Cấu hình phiên, kết nối và router của bot.
         if not isinstance(name, str) or _ALIAS.fullmatch(name) is None:
             raise ValueError("Tên bot cần là alias ASCII, bắt đầu bằng chữ cái.")
         if type(queue_size) is not int or queue_size <= 0:
@@ -114,31 +116,31 @@ class MessengerBot:
         self._message_handlers: list[Callable[[BotMessage], Awaitable[None]]] = []
 
     @property
-    def ready(self) -> bool:
+    def ready(self) -> bool:  # Kiểm tra kết nối và quyền dùng tài khoản.
         return (
             self._listener is not None
             and self.metrics.snapshot().connection_state == "connected"
             and self._lease_valid()
         )
 
-    def _lease_valid(self) -> bool:
+    def _lease_valid(self) -> bool:  # Kiểm tra thời hạn lease nếu có.
         deadline = self._lease_deadline
         return deadline is None or time.monotonic() < deadline
 
     def on_message(
         self, handler: Callable[[BotMessage], Awaitable[None]]
-    ) -> Callable[[BotMessage], Awaitable[None]]:
+    ) -> Callable[[BotMessage], Awaitable[None]]:  # Đăng ký hàm nhận tin văn bản.
         """Đăng ký callback nhận `BotMessage` văn bản (hỗ trợ nhiều handler)."""
         self._message_handlers.append(handler)
         return handler
 
-    def use(self, middleware: Middleware) -> Middleware:
+    def use(self, middleware: Middleware) -> Middleware:  # Gắn middleware cho bot.
         return self.router.use(middleware)
 
-    def include_router(self, router: BotRouter) -> BotRouter:
+    def include_router(self, router: BotRouter) -> BotRouter:  # Gắn router con vào bot.
         return self.router.include_router(router)
 
-    def on_error(self, handler: ErrorHandler) -> ErrorHandler:
+    def on_error(self, handler: ErrorHandler) -> ErrorHandler:  # Gắn hàm xử lý lỗi.
         return self.router.on_error(handler)
 
     def on_event(
@@ -147,7 +149,7 @@ class MessengerBot:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký handler theo loại sự kiện.
         return self.router.on(kind, when=when, stop_on_match=stop_on_match)
 
     def command(
@@ -161,7 +163,7 @@ class MessengerBot:
         allowed_senders: Iterable[str | int] | None = None,
         when: Predicate | None = None,
         stop_on_match: bool = True,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đặt lệnh, bí danh và quyền gọi.
         return self.router.command(
             name,
             aliases=aliases,
@@ -179,7 +181,7 @@ class MessengerBot:
         pattern: str | re.Pattern[str] | None = None,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký handler theo mẫu văn bản.
         return self.router.on_text(
             pattern=pattern, when=when, stop_on_match=stop_on_match
         )
@@ -190,7 +192,7 @@ class MessengerBot:
         attachment_type: str | None = None,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký handler theo loại tệp.
         return self.router.on_attachment(
             attachment_type=attachment_type, when=when, stop_on_match=stop_on_match
         )
@@ -201,7 +203,7 @@ class MessengerBot:
         emoji: str | None = None,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Theo dõi lượt thả và gỡ cảm xúc.
         return self.router.on_reaction(
             emoji=emoji, when=when, stop_on_match=stop_on_match
         )
@@ -211,7 +213,7 @@ class MessengerBot:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký callback khi tin bị sửa.
         return self.router.on_edit(when=when, stop_on_match=stop_on_match)
 
     def on_unsend(
@@ -219,7 +221,7 @@ class MessengerBot:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký callback khi tin bị thu hồi.
         return self.router.on_unsend(when=when, stop_on_match=stop_on_match)
 
     def on_typing(
@@ -227,7 +229,7 @@ class MessengerBot:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Theo dõi trạng thái đang gõ.
         return self.router.on_typing(when=when, stop_on_match=stop_on_match)
 
     def on_read_receipt(
@@ -235,10 +237,10 @@ class MessengerBot:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Theo dõi xác nhận đã đọc tin nhắn.
         return self.router.on_read_receipt(when=when, stop_on_match=stop_on_match)
 
-    async def run(self) -> None:
+    async def run(self) -> None:  # Mở phiên và chạy listener đến khi dừng.
         if self._running:
             raise BotError("Bot đang chạy.")
         self._running = True
@@ -259,7 +261,7 @@ class MessengerBot:
                     metrics=self.metrics,
                 )
 
-                def lease_allows_write() -> bool:
+                def lease_allows_write() -> bool:  # Chặn ghi khi dừng hoặc mất lease.
                     # Worker của lượt cũ không được dùng lease của lần chạy kế tiếp.
                     return not stopped.is_set() and self._lease_valid()
 
@@ -284,12 +286,14 @@ class MessengerBot:
             }:
                 self.metrics._connection_changed("stopped")
 
-    async def _run_listener(self, listener: listeningE2EEEvent, actor: str) -> None:
+    async def _run_listener(
+        self, listener: listeningE2EEEvent, actor: str
+    ) -> None:  # Chạy listener song song với tác vụ đọc hàng đợi.
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[BotEvent, bool]] = asyncio.Queue()
         slots = threading.BoundedSemaphore(self._queue_size)
 
-        def forward(raw_event: dict[str, object]) -> None:
+        def forward(raw_event: dict[str, object]) -> None:  # Chuyển sự kiện về asyncio.
             if (
                 not self._message_handlers and not self.router.has_handlers
             ) or not self._lease_valid():
@@ -325,7 +329,7 @@ class MessengerBot:
 
     def _message_from_event(
         self, event: dict[str, object], actor: str
-    ) -> BotMessage | None:
+    ) -> BotMessage | None:  # Trích tin nhắn văn bản từ sự kiện bridge.
         parsed = parse_bridge_event(
             self.name, event, actor=actor, include_self=self._include_self_events
         )
@@ -335,7 +339,7 @@ class MessengerBot:
         self,
         queue: asyncio.Queue[tuple[BotEvent, bool]],
         slots: threading.BoundedSemaphore,
-    ) -> None:
+    ) -> None:  # Phân phối sự kiện và tránh gọi lệnh hai lần.
         # Upsert và insert xử lý tuần tự. Chỉ giữ dấu băm của lệnh đã gọi
         # để không chặn lệnh thật khi bản tạm không vượt qua điều kiện lọc.
         provisional: OrderedDict[bytes, tuple[float, set[bytes]]] = OrderedDict()
@@ -373,13 +377,13 @@ class MessengerBot:
                     if len(provisional) > listeningE2EEEvent._MAX_RECENT_MESSAGE_KEYS:
                         provisional.popitem(last=False)
 
-    def _require_ready_listener(self) -> listeningE2EEEvent:
+    def _require_ready_listener(self) -> listeningE2EEEvent:  # Lấy listener sẵn sàng.
         listener = self._listener
         if listener is None or not self.ready:
             raise BotError("Bot chưa sẵn sàng gửi tin.")
         return listener
 
-    def _require_actions(self) -> BridgeActions:
+    def _require_actions(self) -> BridgeActions:  # Lấy bộ thao tác khi bot sẵn sàng.
         listener = self._require_ready_listener()
         try:
             actions = listener.actions
@@ -396,7 +400,7 @@ class MessengerBot:
         *,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Gửi văn bản theo ID thường hoặc JID E2EE.
         listener = self._require_ready_listener()
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Cần nội dung tin nhắn.")
@@ -411,7 +415,7 @@ class MessengerBot:
 
     async def reply(
         self, message: BotMessage | BotEvent, text: str
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Trả lời tin thuộc đúng tài khoản bot.
         if message.account != self.name:
             raise BotError("Tin nhắn thuộc tài khoản khác.")
         if message.target is None:
@@ -430,7 +434,7 @@ class MessengerBot:
         emoji: str,
         *,
         sender_jid: str = "",
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Thêm hoặc gỡ cảm xúc theo loại hội thoại.
         actions = self._require_actions()
         is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
         if not is_e2ee:
@@ -441,7 +445,7 @@ class MessengerBot:
 
     async def edit_message(
         self, target: int | str, message_id: str, new_text: str
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Sửa nội dung tin thường hoặc E2EE.
         if not isinstance(new_text, str) or not new_text.strip():
             raise ValueError("Cần nội dung tin nhắn mới.")
         actions = self._require_actions()
@@ -453,7 +457,7 @@ class MessengerBot:
 
     async def unsend_message(
         self, target: int | str, message_id: str
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Thu hồi tin thường hoặc E2EE.
         actions = self._require_actions()
         is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
         if not is_e2ee:
@@ -468,7 +472,7 @@ class MessengerBot:
         is_typing: bool = True,
         is_group: bool = False,
         thread_type: int = 1,
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Bật hoặc tắt trạng thái đang gõ.
         actions = self._require_actions()
         is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
         if not is_e2ee:
@@ -479,7 +483,9 @@ class MessengerBot:
         assert isinstance(target, str)
         return await actions.send_e2ee_typing(target, is_typing)
 
-    async def mark_read(self, thread_id: int, watermark_ts: int) -> dict[str, object]:
+    async def mark_read(
+        self, thread_id: int, watermark_ts: int
+    ) -> dict[str, object]:  # Đánh dấu đã đọc đến mốc thời gian đã cho.
         if type(thread_id) is not int or not (0 < thread_id < 2**63):
             raise ValueError("Cần thread ID số nguyên dương hợp lệ.")
         if type(watermark_ts) is not int or watermark_ts <= 0:
@@ -499,7 +505,7 @@ class MessengerBot:
         height: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Gửi ảnh kèm chú thích nếu có.
         actions = self._require_actions()
         is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
         if not is_e2ee:
@@ -533,7 +539,7 @@ class MessengerBot:
         caption: str = "",
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Gửi tệp thường hoặc tài liệu E2EE.
         actions = self._require_actions()
         is_e2ee = _validate_target(target, enable_e2ee=self._enable_e2ee)
         if not is_e2ee:
@@ -566,7 +572,7 @@ class MessengerBot:
         ptt: bool = True,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Gửi âm thanh hoặc tin nhắn thoại qua E2EE.
         actions = self._require_actions()
         if not _validate_target(chat_jid, enable_e2ee=self._enable_e2ee):
             raise ValueError("send_audio cần JID hội thoại E2EE hợp lệ.")
@@ -592,7 +598,7 @@ class MessengerBot:
         duration: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Gửi video kèm chú thích qua E2EE.
         actions = self._require_actions()
         if not _validate_target(chat_jid, enable_e2ee=self._enable_e2ee):
             raise ValueError("send_video cần JID hội thoại E2EE hợp lệ.")
@@ -618,7 +624,7 @@ class MessengerBot:
         height: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, object]:
+    ) -> dict[str, object]:  # Gửi nhãn dán đến hội thoại E2EE.
         actions = self._require_actions()
         if not _validate_target(chat_jid, enable_e2ee=self._enable_e2ee):
             raise ValueError("send_sticker cần JID hội thoại E2EE hợp lệ.")
@@ -632,7 +638,9 @@ class MessengerBot:
             reply_to_sender_jid=reply_to_sender_jid,
         )
 
-    async def download_attachment(self, attachment: BotAttachment) -> bytes:
+    async def download_attachment(
+        self, attachment: BotAttachment
+    ) -> bytes:  # Tải tệp qua E2EE hoặc URL HTTPS.
         actions = self._require_actions()
         if attachment.is_e2ee_downloadable:
             if not self._enable_e2ee:
@@ -664,7 +672,7 @@ class MessengerBot:
 
 def _storage_identity(
     storage: SessionStorage | RedisSessionStorage,
-) -> tuple[str, object]:
+) -> tuple[str, object]:  # Lấy định danh kho phiên để phát hiện trùng.
     if isinstance(storage, (FileSessionStorage, EncryptedFileSessionStorage)):
         return "file", storage.filepath.resolve()
     if isinstance(storage, EnvSessionStorage):
@@ -678,7 +686,9 @@ class _LeaseLost(BotError):
     pass
 
 
-async def _update_lease(client: Redis, key: str, owner: str, *, release: bool) -> bool:
+async def _update_lease(
+    client: Redis, key: str, owner: str, *, release: bool
+) -> bool:  # Gia hạn hoặc trả lease nếu vẫn là chủ sở hữu.
     from redis.exceptions import WatchError
 
     try:
@@ -708,7 +718,7 @@ class BotManager:
         shard_index: int = 0,
         shard_count: int = 1,
         namespace: str = "fbchat",
-    ) -> None:
+    ) -> None:  # Kiểm tra cấu hình và chọn bot thuộc shard này.
         if (
             type(shard_index) is not int
             or type(shard_count) is not int
@@ -742,10 +752,10 @@ class BotManager:
         self._namespace = namespace
         self._running = False
 
-    def get(self, name: str) -> MessengerBot:
+    def get(self, name: str) -> MessengerBot:  # Tra bot theo tên trong shard hiện tại.
         return self._bots[name]
 
-    def health(self) -> dict[str, object]:
+    def health(self) -> dict[str, object]:  # Kiểm tra các bot đã sẵn sàng hay chưa.
         accounts = {
             name: {
                 "connection_state": bot.metrics.snapshot().connection_state,
@@ -758,7 +768,7 @@ class BotManager:
         )
         return {"ready": ready, "accounts": accounts}
 
-    def liveness(self) -> dict[str, object]:
+    def liveness(self) -> dict[str, object]:  # Xem từng bot còn hoạt động hay không.
         accounts: dict[str, dict[str, object]] = {}
         for name, bot in self._bots.items():
             state = bot.metrics.snapshot().connection_state
@@ -769,12 +779,12 @@ class BotManager:
         alive = all(bool(account["alive"]) for account in accounts.values())
         return {"alive": alive, "accounts": accounts}
 
-    def prometheus(self) -> str:
+    def prometheus(self) -> str:  # Xuất số liệu các bot cho Prometheus.
         return prometheus_metrics(
             {name: bot.metrics for name, bot in self._bots.items()}
         )
 
-    async def run(self) -> None:
+    async def run(self) -> None:  # Chạy các bot trong shard song song.
         if self._running:
             raise BotError("Account pool đang chạy.")
         self._running = True
@@ -790,7 +800,9 @@ class BotManager:
             await asyncio.gather(*tasks, return_exceptions=True)
             self._running = False
 
-    async def _run_account(self, bot: MessengerBot) -> None:
+    async def _run_account(
+        self, bot: MessengerBot
+    ) -> None:  # Chạy từng bot và ghi nhận lỗi.
         try:
             if self._redis is not None:
                 await self._run_with_lease(bot, self._redis)
@@ -803,7 +815,9 @@ class BotManager:
                 bot.metrics._connection_changed("fatal")
             _LOGGER.warning("Account worker stopped with an error")
 
-    async def _run_with_lease(self, bot: MessengerBot, client: Redis) -> None:
+    async def _run_with_lease(
+        self, bot: MessengerBot, client: Redis
+    ) -> None:  # Chạy bot khi còn giữ lease Redis.
         key = f"{self._namespace}:account-lease:{bot.name}"
         owner = secrets.token_hex(16)
         while True:
@@ -817,7 +831,7 @@ class BotManager:
             bot.metrics._connection_changed("standby")
             await asyncio.sleep(_REDIS_TIMEOUT)
 
-        async def renew() -> None:
+        async def renew() -> None:  # Gia hạn lease và chặn ghi khi mất quyền.
             while True:
                 await asyncio.sleep(_LEASE_SECONDS / 3)
                 started = time.monotonic()

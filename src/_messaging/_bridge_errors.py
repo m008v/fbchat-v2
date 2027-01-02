@@ -77,14 +77,14 @@ class _BridgeConnectionError(BridgeError):
         *,
         retryable: bool | None = None,
         permanent: bool = False,
-    ) -> None:
+    ) -> None:  # Lưu mã lỗi và cờ cho phép thử lại.
         self.failure_code = failure_code
         self.retryable = retryable
         self.permanent = permanent
         super().__init__(f"bridge connection failed ({failure_code})")
 
 
-def _safe_failure_code(raw_code: object) -> str:
+def _safe_failure_code(raw_code: object) -> str:  # Đổi mã lỗi không rõ thành unknown.
     # Go omits failureCode while healthy or pending. An explicit, unfamiliar
     # code must not be treated as a pending connection until it times out.
     if raw_code is None or raw_code == "":
@@ -96,7 +96,7 @@ def _safe_failure_code(raw_code: object) -> str:
 
 def _bridge_failure_reason(
     failure_code: str, *, retryable: object, permanent: object
-) -> str | None:
+) -> str | None:  # Xét mã lỗi và cờ cấm thử lại kết nối.
     """Keep specific terminal reasons and let either flag veto a network retry."""
     reason = _FAILURE_CLASS_BY_CODE.get(failure_code)
     if reason in _TERMINAL_CONNECTION_ERRORS:
@@ -113,13 +113,13 @@ _FATAL_REASONS = _TERMINAL_CONNECTION_ERRORS | {
 }
 
 
-def _safe_fatal_reason(reason: object) -> str:
+def _safe_fatal_reason(reason: object) -> str:  # Giữ lý do dừng được phép công bố.
     return reason if isinstance(reason, str) and reason in _FATAL_REASONS else "unknown"
 
 
 def _terminal_event_reason(
     event: dict[str, Any], policy: ReconnectPolicy | None
-) -> str | None:
+) -> str | None:  # Xác định lý do buộc ngừng kết nối.
     kind = event.get("type")
     if kind == "bridge_fatal":
         return _safe_fatal_reason(event.get("reason"))
@@ -140,7 +140,7 @@ def _terminal_event_reason(
 
 def _validate_bridge_hello(
     hello: dict[str, Any], *, expected_version: str, require_status: bool
-) -> None:
+) -> None:  # Kiểm tra phiên bản và tính năng của bridge.
     protocol_version = hello.get("protocolVersion")
     if (
         type(protocol_version) is not int
@@ -165,7 +165,9 @@ def _validate_bridge_hello(
         )
 
 
-def _status_connection_error(status: dict[str, Any]) -> _BridgeConnectionError | None:
+def _status_connection_error(
+    status: dict[str, Any],
+) -> _BridgeConnectionError | None:  # Nhận diện lỗi buộc phải dừng kết nối.
     failure_code = _safe_failure_code(status.get("failureCode"))
     retryable_value = status.get("retryable")
     retryable = retryable_value if isinstance(retryable_value, bool) else None
@@ -180,7 +182,9 @@ def _status_connection_error(status: dict[str, Any]) -> _BridgeConnectionError |
     )
 
 
-def _decode_bridge_response(method: str, resp: dict[str, Any]) -> dict[str, Any]:
+def _decode_bridge_response(
+    method: str, resp: dict[str, Any]
+) -> dict[str, Any]:  # Kiểm tra phản hồi RPC và xác nhận gửi tin.
     """Validate RPC envelopes and distinguish a send ACK from a local message ID."""
     response_ok = resp.get("ok")
     if response_ok is False:
@@ -213,7 +217,9 @@ def _decode_bridge_response(method: str, resp: dict[str, Any]) -> dict[str, Any]
     return data
 
 
-def _classify_bridge_connection_error(error: BaseException) -> str:
+def _classify_bridge_connection_error(
+    error: BaseException,
+) -> str:  # Tìm mã lỗi bridge trong chuỗi nguyên nhân.
     """Phân loại theo safe code trước, rồi mới dùng classifier dùng chung."""
     current: BaseException | None = error
     seen: set[int] = set()
@@ -248,7 +254,9 @@ def _classify_bridge_connection_error(error: BaseException) -> str:
 class BridgeStartupError(BridgeError):
     """Một phase startup thất bại; exception gốc nằm trong ``__cause__``."""
 
-    def __init__(self, phase: str, cause: BaseException) -> None:
+    def __init__(
+        self, phase: str, cause: BaseException
+    ) -> None:  # Gắn tên bước khởi động và che chi tiết nhạy cảm.
         self.phase = phase
         self.cause = cause
         self.cause_type = type(cause).__name__

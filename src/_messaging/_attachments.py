@@ -51,7 +51,7 @@ _LEGACY_ATTACHMENT_ID_KEYS = (
 )
 
 
-def _to_send_attachment_type(mime_type: str | None) -> str:
+def _to_send_attachment_type(mime_type: str | None) -> str:  # Chọn loại tệp theo MIME.
     if not mime_type:
         return "file"
     if mime_type.lower() == "image/gif":
@@ -62,7 +62,9 @@ def _to_send_attachment_type(mime_type: str | None) -> str:
     return "file"
 
 
-def _infer_attachment_type(item: dict[str, Any], mime_type: str | None) -> str:
+def _infer_attachment_type(
+    item: dict[str, Any], mime_type: str | None
+) -> str:  # Ưu tiên khóa ID khi xác định loại tệp.
     attachment_types = {
         "gif_id": "gif",
         "image_id": "image",
@@ -75,7 +77,7 @@ def _infer_attachment_type(item: dict[str, Any], mime_type: str | None) -> str:
     return _to_send_attachment_type(mime_type)
 
 
-def _extract_attachment_id(item: dict[str, Any]) -> Any:
+def _extract_attachment_id(item: dict[str, Any]) -> Any:  # Đọc ID tệp theo các khóa cũ.
     for key in _LEGACY_ATTACHMENT_ID_KEYS:
         value = item.get(key)
         if value is not None:
@@ -83,7 +85,7 @@ def _extract_attachment_id(item: dict[str, Any]) -> Any:
     return None
 
 
-def _close_request_files(request: dict[str, Any]) -> None:
+def _close_request_files(request: dict[str, Any]) -> None:  # Đóng các tệp đã mở.
     for file_tuple in request.get("files", {}).values():
         if (
             isinstance(file_tuple, tuple)
@@ -95,7 +97,7 @@ def _close_request_files(request: dict[str, Any]) -> None:
 
 def _build_request(
     filenames: str | list[str], dataFB: dict[str, Any]
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Kiểm tra đường dẫn và mở tệp để tải lên.
     paths = (
         [Path(filenames)]
         if isinstance(filenames, str)
@@ -147,11 +149,13 @@ def _build_request(
     return request
 
 
-def _response_excerpt(text: str, limit: int = 600) -> str:
+def _response_excerpt(text: str, limit: int = 600) -> str:  # Trích một dòng phản hồi.
     return " ".join(text.strip().split())[:limit]
 
 
-def _parse_upload_error(root: Any, text: str) -> dict[str, Any]:
+def _parse_upload_error(
+    root: Any, text: str
+) -> dict[str, Any]:  # Trích lý do lỗi và dấu hiệu tệp bị từ chối.
     if isinstance(root, dict):
         raw_payload = root.get("payload")
         payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
@@ -189,7 +193,9 @@ def _parse_upload_error(root: Any, text: str) -> dict[str, Any]:
     }
 
 
-def _parse_response(text: str, *, include_error: bool = False) -> dict[str, Any] | None:
+def _parse_response(
+    text: str, *, include_error: bool = False
+) -> dict[str, Any] | None:  # Đọc thông tin tệp đầu tiên hoặc trả lỗi.
     try:
         root = json.loads(text.removeprefix("for (;;);"))
     except json.JSONDecodeError:
@@ -249,7 +255,7 @@ def _upload_blocking(
     *,
     client: httpx.Client | None = None,
     include_error: bool = False,
-) -> dict[str, Any] | None:
+) -> dict[str, Any] | None:  # Tải lên đồng bộ và luôn đóng tệp.
     request = _build_request(filenames, dataFB)
     try:
         response = post_blocking(request, client=client)
@@ -265,7 +271,7 @@ async def func(
     *,
     client: httpx.AsyncClient | None = None,
     include_error: bool = False,
-) -> dict[str, Any] | None:
+) -> dict[str, Any] | None:  # Tải lên bất đồng bộ và đóng tệp khi kết thúc.
     request = _build_request(filenames, dataFB)
     try:
         response = await post_async(request, client=client)

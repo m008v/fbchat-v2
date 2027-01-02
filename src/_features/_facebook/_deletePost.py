@@ -33,7 +33,7 @@ _DOC_ID = 26146132388368957
 
 def _build_form(
     dataFB: dict[str, Any], postID: str, typePost: str = "my_post"
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Mã hóa ID bài viết cần đưa vào thùng rác.
     if not str(postID).strip():
         raise ValueError("ID bài viết không được để trống.")
     """
@@ -61,7 +61,9 @@ def _build_form(
     return data_form
 
 
-def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_result(
+    payload: dict[str, Any],
+) -> dict[str, Any]:  # Kiểm tra xác nhận chuyển bài vào thùng rác.
     errors = payload.get("errors") or []
     message = (
         errors[0].get("message") if errors and isinstance(errors[0], dict) else None
@@ -83,7 +85,7 @@ async def func(
     postID: str,
     typePost: str = "my_post",
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chuyển bài viết vào thùng rác.
     payload = await post_form_json_async(
         _URL,
         _build_form(dataFB, postID, typePost),

@@ -31,7 +31,7 @@ from _features._facebook._mutation import mutation_node
 GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 
 
-def _normalize_status(value: bool | str | None) -> bool:
+def _normalize_status(value: bool | str | None) -> bool:  # Đổi bật hoặc tắt sang bool.
     if isinstance(value, bool):
         return value
     normalized = str(value or "").strip().casefold()
@@ -42,7 +42,9 @@ def _normalize_status(value: bool | str | None) -> bool:
     raise ValueError("statusBusiness chỉ nhận on/off, bật/tắt hoặc bool.")
 
 
-def _build_request(dataFB: dict[str, Any], enabled: bool) -> dict[str, Any]:
+def _build_request(
+    dataFB: dict[str, Any], enabled: bool
+) -> dict[str, Any]:  # Chọn truy vấn đổi chế độ chuyên nghiệp.
     if enabled:
         doc_id = "6580386111988379"
         friendly_name = "CometProfilePlusOnboardingDialogTransitionMutation"
@@ -56,7 +58,9 @@ def _build_request(dataFB: dict[str, Any], enabled: bool) -> dict[str, Any]:
     return data_form
 
 
-def _parse_response(payload: dict[str, Any], enabled: bool) -> dict[str, Any]:
+def _parse_response(
+    payload: dict[str, Any], enabled: bool
+) -> dict[str, Any]:  # Kiểm tra xác nhận đổi chế độ hồ sơ.
     name = (
         "profile_plus_onboarding_dialog_transition"
         if enabled
@@ -81,7 +85,7 @@ async def func(
     statusBusiness: bool | str | None = None,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Bật hoặc tắt chế độ chuyên nghiệp.
     try:
         enabled = _normalize_status(statusBusiness)
         payload = await post_form_json_async(

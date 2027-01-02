@@ -33,7 +33,7 @@ _DOC_ID = 25498450883167126
 
 def _build_form(
     dataFB: dict[str, Any], postID: str, typePost: str = "my_post"
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tạo yêu cầu lưu trữ theo loại bài viết.
     if not str(postID).strip():
         raise ValueError("ID bài viết không được để trống.")
     """
@@ -62,7 +62,7 @@ def _build_form(
     return data_form
 
 
-def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_result(payload: dict[str, Any]) -> dict[str, Any]:  # Xác nhận đã lưu trữ.
     errors = payload.get("errors") or []
     message = (
         errors[0].get("message") if errors and isinstance(errors[0], dict) else None
@@ -84,7 +84,7 @@ async def func(
     postID: str,
     typePost: str = "my_post",
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đưa bài viết vào kho lưu trữ.
     payload = await post_form_json_async(
         _URL,
         _build_form(dataFB, postID, typePost),

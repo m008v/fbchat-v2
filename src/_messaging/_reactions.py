@@ -32,7 +32,7 @@ from _core._utils import (
 
 def _build_request(
     dataFB: dict[str, Any], typeAdded: str, messageID: str | int, emojiChoice: str
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Kiểm tra thao tác và gắn cảm xúc vào yêu cầu.
     normalized_action = str(typeAdded).strip().casefold()
     action_map = {
         "add": "ADD_REACTION",
@@ -79,7 +79,7 @@ async def func(
     emojiChoice: str,
     *,
     client: httpx.AsyncClient | None = None,
-) -> httpx.Response:
+) -> httpx.Response:  # Gửi yêu cầu thêm hoặc gỡ cảm xúc trên tin nhắn.
     req = _build_request(dataFB, typeAdded, messageID, emojiChoice)
     response = await send_request_async(req, client=client)
     response.raise_for_status()
