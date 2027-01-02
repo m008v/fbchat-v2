@@ -232,8 +232,11 @@ class AccountTransport:
                 self._storage = storage
             return session
 
-    def _refresh_retry_after(self) -> float:
-        return max(0.0, self._next_refresh - time.monotonic())
+    def _refresh_retry_after(self, now: float | None = None) -> float:
+        if now is None:
+            now = time.monotonic()
+        # Khi đồng hồ chưa nhảy, phép trừ mốc đã làm tròn có thể vượt 30 giây.
+        return min(_REFRESH_INTERVAL, max(0.0, self._next_refresh - now))
 
     async def _refresh(self, generation: int) -> None:
         async with self._lock:
@@ -243,7 +246,7 @@ class AccountTransport:
             now = time.monotonic()
             if now < self._next_refresh:
                 raise TransportError(
-                    "session_refresh_failed", retry_after=self._next_refresh - now
+                    "session_refresh_failed", retry_after=self._refresh_retry_after(now)
                 )
             self._next_refresh = now + _REFRESH_INTERVAL
             session = self._session

@@ -26,20 +26,17 @@ from fbchat_v2._core._storage import (
 )
 from fbchat_v2._core._traffic import TransportError
 from fbchat_v2._core._transport import AccountTransport
+from fbchat_v2._messaging._bot_context import BotContext
+from fbchat_v2._messaging._bot_events import BotAttachment, BotEvent, BotMessage, EventKind
+from fbchat_v2._messaging._event_parser import parse_bridge_event
 from fbchat_v2._messaging._listening_e2ee import listeningE2EEEvent
 from fbchat_v2._messaging._reconnect import ReconnectPolicy
 from fbchat_v2._messaging._router import (
-    BotAttachment,
-    BotContext,
-    BotEvent,
-    BotMessage,
     BotRouter,
     ErrorHandler,
     EventHandler,
-    EventKind,
     Middleware,
     Predicate,
-    parse_bridge_event,
 )
 
 __all__ = [

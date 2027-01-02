@@ -20,20 +20,19 @@ Author: @m008v (MinhHuyDev)
 
 from __future__ import annotations
 
-import json
-import time
 import asyncio
+import time
 from typing import Any
 
-import httpx
-
-from fbchat_v2._core._http import current_account_transport, resolve_account_proxy
-from fbchat_v2._core._utils import (
-    formAll,
-    mainRequests,
-    send_request,
-    send_request_async,
+from fbchat_v2._core._graphql import (
+    GRAPHQL_RETRIES,
+    GRAPHQL_TIMEOUT as GRAPHQL_TIMEOUT,
+    graphql_error,
+    invalid_response,
+    post_graphql,
+    post_graphql_blocking,
 )
+from fbchat_v2._core._http import resolve_account_proxy
 from fbchat_v2._messaging._editMessage import (
     APP_ID,
     _build_ls_context,
@@ -46,163 +45,23 @@ from fbchat_v2._messaging._mqtt_proxy import parse_mqtt_proxy
 THEME_LIST_FRIENDLY_NAME = "MWPThreadThemeQuery_AllThemesQuery"
 THEME_LIST_DOC_ID = 24474714052117636
 THEME_VERSION_ID = "24631415369801570"
-GRAPHQL_TIMEOUT = 45
-GRAPHQL_RETRIES = 2
 _DEFAULT_TIMEOUT = 20
 
 
-def _request_error(
-    message: str,
-    exc: Exception | None = None,
-    friendly_name: str | None = None,
-    doc_id: int | str | None = None,
-) -> dict[str, Any]:
-    error = {
-        "message": message,
-        "friendly_name": friendly_name,
-        "doc_id": str(doc_id) if doc_id is not None else None,
-    }
-    if exc is not None:
-        error["exception"] = str(exc)
-    return {"errors": [error]}
-
-
-def _graphql_error_response(resData: dict[str, Any]) -> dict[str, Any]:
-    error = (resData.get("errors") or [{}])[0]
-    return {
-        "error": 1,
-        "messages": error.get("message", str(error)),
-        "details": error,
-    }
-
-
-def _build_graphql_request(
-    dataFB: dict[str, Any], friendly_name: str, doc_id: int, variables: dict[str, Any]
-) -> dict[str, Any]:
-    dataForm = formAll(dataFB, friendly_name, doc_id)
-    dataForm["variables"] = json.dumps(
-        variables, separators=(",", ":"), ensure_ascii=False
-    )
-    request_args = mainRequests(
-        "https://www.facebook.com/api/graphql/",
-        dataForm,
-        dataFB["cookieFacebook"],
-    )
-    request_args["timeout"] = GRAPHQL_TIMEOUT
-    return request_args
-
-
-def _parse_graphql_text(text: str) -> dict[str, Any]:
-    if text.startswith("for (;;);"):
-        text = text.split("for (;;);", 1)[1]
-    try:
-        return json.loads(text)
-    except (ValueError, json.JSONDecodeError):
-        return {"errors": [{"message": "Invalid JSON response", "raw": text[:300]}]}
-
-
-def _post_graphql(
-    dataFB: dict[str, Any],
-    friendly_name: str,
-    doc_id: int,
-    variables: dict[str, Any],
-    timeout: int = GRAPHQL_TIMEOUT,
-    retries: int = GRAPHQL_RETRIES,
-    *,
-    proxy: str | None = None,
-) -> dict[str, Any]:
-    request_args = _build_graphql_request(dataFB, friendly_name, doc_id, variables)
-    request_args["timeout"] = timeout
-    effective_proxy = resolve_account_proxy(proxy)
-    if effective_proxy is not None and current_account_transport() is None:
-        request_args["proxy"] = effective_proxy
-
-    last_error: httpx.HTTPError | None = None
-    for attempt in range(retries + 1):
-        try:
-            response = send_request(request_args)
-            response.raise_for_status()
-            return _parse_graphql_text(response.text)
-        except httpx.TimeoutException as exc:
-            last_error = exc
-            if attempt < retries:
-                continue
-            return _request_error(
-                f"Facebook GraphQL request timed out after {timeout} seconds.",
-                exc,
-                friendly_name,
-                doc_id,
-            )
-        except httpx.HTTPError as exc:
-            last_error = exc
-            if attempt < retries:
-                continue
-            return _request_error(
-                "Facebook GraphQL request failed.", exc, friendly_name, doc_id
-            )
-
-    return _request_error(
-        "Facebook GraphQL request failed after retry.",
-        last_error,
-        friendly_name,
-        doc_id,
-    )
-
-
-async def _post_graphql_async(
-    dataFB: dict[str, Any],
-    friendly_name: str,
-    doc_id: int,
-    variables: dict[str, Any],
-    timeout: int = GRAPHQL_TIMEOUT,
-    retries: int = GRAPHQL_RETRIES,
-    *,
-    proxy: str | None = None,
-) -> dict[str, Any]:
-    """Async version của _post_graphql."""
-    request_args = _build_graphql_request(dataFB, friendly_name, doc_id, variables)
-    request_args["timeout"] = timeout
-    effective_proxy = resolve_account_proxy(proxy)
-    if effective_proxy is not None and current_account_transport() is None:
-        request_args["proxy"] = effective_proxy
-
-    last_error: httpx.HTTPError | None = None
-    for attempt in range(retries + 1):
-        try:
-            response = await send_request_async(request_args)
-            response.raise_for_status()
-            return _parse_graphql_text(response.text)
-        except httpx.TimeoutException as exc:
-            last_error = exc
-            if attempt < retries:
-                continue
-            return _request_error(
-                f"Facebook GraphQL request timed out after {timeout} seconds.",
-                exc,
-                friendly_name,
-                doc_id,
-            )
-        except httpx.HTTPError as exc:
-            last_error = exc
-            if attempt < retries:
-                continue
-            return _request_error(
-                "Facebook GraphQL request failed.", exc, friendly_name, doc_id
-            )
-
-    return _request_error(
-        "Facebook GraphQL request failed after retry.",
-        last_error,
-        friendly_name,
-        doc_id,
-    )
+def _asset_uri(asset: object) -> str | None:
+    image = asset.get("image") if isinstance(asset, dict) else None
+    uri = image.get("uri") if isinstance(image, dict) else None
+    return uri if isinstance(uri, str) else None
 
 
 def _normalize_theme(themeData: dict[str, Any]) -> dict[str, Any] | None:
-    if not themeData or not themeData.get("id"):
+    theme_id = themeData.get("id")
+    if not isinstance(theme_id, (str, int)) or isinstance(theme_id, bool):
+        return None
+    if not theme_id or not str(theme_id).strip():
         return None
     return {
-        "id": str(themeData.get("id")),
+        "id": str(theme_id),
         "name": themeData.get("accessibility_label"),
         "description": themeData.get("description"),
         "appColorMode": themeData.get("app_color_mode"),
@@ -219,9 +78,7 @@ def _normalize_theme(themeData: dict[str, Any]) -> dict[str, Any] | None:
             "composer_input_background_color"
         ),
         "hotLikeColor": themeData.get("hot_like_color"),
-        "backgroundImage": (
-            (themeData.get("background_asset") or {}).get("image") or {}
-        ).get("uri"),
+        "backgroundImage": _asset_uri(themeData.get("background_asset")),
         "messageTextColor": themeData.get("message_text_color"),
         "inboundMessageTextColor": themeData.get("inbound_message_text_color"),
         "primaryButtonBackgroundColor": themeData.get(
@@ -234,43 +91,41 @@ def _normalize_theme(themeData: dict[str, Any]) -> dict[str, Any] | None:
         "fallbackColor": themeData.get("fallback_color"),
         "gradientColors": themeData.get("gradient_colors"),
         "normalThemeId": themeData.get("normal_theme_id"),
-        "iconAsset": ((themeData.get("icon_asset") or {}).get("image") or {}).get(
-            "uri"
-        ),
+        "iconAsset": _asset_uri(themeData.get("icon_asset")),
     }
 
 
-def _listThemes_blocking(
-    dataFB: dict[str, Any], *, proxy: str | None = None
-) -> dict[str, Any]:
-    resData = _post_graphql(
-        dataFB,
-        THEME_LIST_FRIENDLY_NAME,
-        THEME_LIST_DOC_ID,
-        {"version": "default"},
-        proxy=proxy,
-    )
-
-    if resData.get("errors"):
-        return _graphql_error_response(resData)
-
-    try:
-        rawThemes = resData["data"]["messenger_thread_themes"]
-    except (KeyError, TypeError):
-        return {
-            "error": 1,
-            "messages": "Could not retrieve thread themes from response.",
-            "raw": resData,
-        }
-
-    themes = [_normalize_theme(themeData) for themeData in rawThemes]
-    themes = [themeData for themeData in themes if themeData]
+def _parse_theme_list(response: dict[str, Any]) -> dict[str, Any]:
+    failure = graphql_error(response)
+    if failure is not None:
+        return failure
+    data = response.get("data")
+    raw = data.get("messenger_thread_themes") if isinstance(data, dict) else None
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        return invalid_response(
+            "Could not retrieve thread themes from response.", response
+        )
+    themes = [theme for item in raw if (theme := _normalize_theme(item)) is not None]
     return {
         "success": 1,
         "messages": "Lấy danh sách theme thành công.",
         "data": themes,
         "total_count": len(themes),
     }
+
+
+def _listThemes_blocking(
+    dataFB: dict[str, Any], *, proxy: str | None = None
+) -> dict[str, Any]:
+    response = post_graphql_blocking(
+        dataFB,
+        THEME_LIST_FRIENDLY_NAME,
+        THEME_LIST_DOC_ID,
+        {"version": "default"},
+        proxy=proxy,
+        retries=GRAPHQL_RETRIES,
+    )
+    return _parse_theme_list(response)
 
 
 def _match_theme(themes: list[dict[str, Any]], themeName: str) -> dict[str, Any] | None:
@@ -439,34 +294,15 @@ def _changeTheme_blocking(
 async def listThemes(
     dataFB: dict[str, Any], *, proxy: str | None = None
 ) -> dict[str, Any]:
-    resData = await _post_graphql_async(
+    response = await post_graphql(
         dataFB,
         THEME_LIST_FRIENDLY_NAME,
         THEME_LIST_DOC_ID,
         {"version": "default"},
         proxy=proxy,
+        retries=GRAPHQL_RETRIES,
     )
-
-    if resData.get("errors"):
-        return _graphql_error_response(resData)
-
-    try:
-        rawThemes = resData["data"]["messenger_thread_themes"]
-    except (KeyError, TypeError):
-        return {
-            "error": 1,
-            "messages": "Could not retrieve thread themes from response.",
-            "raw": resData,
-        }
-
-    themes = [_normalize_theme(themeData) for themeData in rawThemes]
-    themes = [themeData for themeData in themes if themeData]
-    return {
-        "success": 1,
-        "messages": "Lấy danh sách theme thành công.",
-        "data": themes,
-        "total_count": len(themes),
-    }
+    return _parse_theme_list(response)
 
 
 async def findTheme(
@@ -605,11 +441,11 @@ async def func(
      from fbchat_v2._core._session import dataGetHome
      from fbchat_v2._messaging import _changeTheme
 
-     dataFB = dataGetHome("<cookie Facebook>")
-     print(_changeTheme.listThemes(dataFB))
-     print(_changeTheme.changeTheme(dataFB, "123456789", "love"))
-     print(_changeTheme.func(dataFB, "123456789", "default"))
-     print(_changeTheme.func(dataFB, action="list"))
+     dataFB = await dataGetHome("<cookie Facebook>")
+     print(await _changeTheme.listThemes(dataFB))
+     print(await _changeTheme.changeTheme(dataFB, "123456789", "love"))
+     print(await _changeTheme.func(dataFB, "123456789", "default"))
+     print(await _changeTheme.func(dataFB, action="list"))
 
 * Kết quả trả về:
 

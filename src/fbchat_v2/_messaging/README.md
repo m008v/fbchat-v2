@@ -52,16 +52,23 @@ Module nhận `dataFB` từ `_core`, không tự lưu cookie hay quản lý thô
 src/fbchat_v2/_messaging/
 ├── __init__.py
 ├── _bot.py                   # MessengerBot và BotManager
-├── _router.py                # BotRouter, BotContext, middleware và parse event
+├── _bot_events.py            # BotEvent, BotMessage, BotAttachment và EventKind
+├── _event_parser.py          # Chuyển sự kiện từ bridge thành BotEvent
+├── _bot_context.py           # BotContext và các thao tác dành cho handler
+├── _router.py                # BotRouter, lệnh, middleware và điều phối handler
 ├── _send.py                  # Gửi text/attachment thường
 ├── _attachments.py           # Upload file -> attachment ID
-├── _listening.py             # MQTT listener thường
+├── _listening.py             # Kết nối MQTT, đồng bộ và thử lại
+├── _mqtt_payload.py          # Đọc delta và tạo yêu cầu đồng bộ
+├── _mqtt_receive.py          # Hàng đợi chung cho luồng đọc blocking và async
 ├── _listening_e2ee.py        # Facade listener E2EE tương thích ngược
 ├── _bridge_redaction.py      # Che log/secret và kiểm tra event shape
 ├── _bridge_errors.py         # Hằng số giao thức và phân loại lỗi bridge
 ├── _bridge_binary.py         # Tìm, kiểm tra SHA-256 và tải binary bridge
-├── _bridge_pipes.py          # Chờ luồng đọc, ghi và đóng pipe của từng tiến trình
-├── _bridge_process.py        # Subprocess RPC và luồng pipe stdin/stdout
+├── _bridge_pipes.py          # Đọc stderr, chờ các luồng và đóng pipe
+├── _bridge_rpc.py            # Mã hóa lệnh và ghép phản hồi theo ID và tiến trình
+├── _bridge_startup.py        # Khởi tạo client và thử lại từng bước kết nối
+├── _bridge_process.py        # Quản lý tiến trình con, ghi stdin và đọc stdout
 ├── _bridge_watchdog.py       # Health probe và watchdog respawn generation
 ├── _reconnect.py             # Retry policy và trạng thái kết nối
 ├── _bridge_actions.py        # Action async qua JSON-RPC
@@ -76,6 +83,12 @@ src/fbchat_v2/_messaging/
 ├── README.md
 └── README_EN.md
 ```
+
+Khi bridge gửi sự kiện, `parse_bridge_event()` kiểm tra dữ liệu và tạo
+`BotEvent`. Mặc định, hàm này bỏ qua tin nhắn nếu nhận ra chính bot là
+người gửi. `BotRouter` chọn các handler phù hợp và truyền `BotContext` cho
+từng handler. Các lệnh import từ `fbchat_v2` và `fbchat_v2._messaging._router`
+vẫn hoạt động như trước.
 
 ---
 
@@ -464,6 +477,11 @@ MQTT chỉ thay `syncToken` và đặt lại bộ đếm thử lại khi sequenc
 và không nhỏ hơn giá trị đang lưu. Listener vẫn chuyển các tin hợp lệ trong
 cùng gói khi bỏ qua một sequence cũ hoặc sai định dạng.
 
+Khi nối lại, listener bỏ qua callback đến muộn từ client cũ. Nếu gọi
+`disconnect()` trong lúc listener đang đọc một tin, tin còn đang giải mã
+sẽ không vào hàng đợi và không làm thay đổi vị trí đồng bộ. Các tin đã
+vào hàng đợi trước đó vẫn đọc được.
+
 Event sau khi chuẩn hóa:
 
 ```python
@@ -635,6 +653,11 @@ process báo `device_state_lost` thay vì tự pair device mới; muốn giữ s
 process mới, chọn `e2ee_memory_only=False` cùng `device_path` riêng.
 Theo dõi `connection_status`, listener task và `bridge_fatal`; xem cấu hình
 chi tiết trong [DOCS](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại).
+
+Mỗi phản hồi RPC chỉ được chuyển cho lệnh có cùng ID và thuộc cùng tiến trình.
+Nếu tiến trình hoặc luồng ghi dừng trong lúc Python chuẩn bị lệnh, bridge
+báo lỗi trước khi xếp lệnh vào hàng đợi cũ. Khi watchdog thay tiến trình,
+thư viện khôi phục kết nối và không tự gửi lại tin đang chờ xác nhận.
 
 ---
 
@@ -819,6 +842,8 @@ ID tin nhắn rỗng gây `ValueError`. Nếu response không phải JSON hợp 
 
 ## 🎨 Theme và Messenger Notes
 
+`listThemes` và `checkNote` thử lại tối đa hai lần khi gặp lỗi mạng tạm thời hoặc một số lỗi HTTP như 502 và 504. Nếu Facebook báo lỗi GraphQL kèm dữ liệu, cả hai hàm đều trả lỗi.
+
 ### Theme
 
 ```python
@@ -846,6 +871,8 @@ await _changeTheme.func(
 )
 ```
 
+`listThemes` chấp nhận danh sách rỗng. Nếu Facebook bỏ hẳn trường `messenger_thread_themes` hoặc trả sai kiểu, hàm trả `error=1`.
+
 `findTheme` tìm theo ID, tên chính xác, rồi từ khóa. `changeTheme` publish các LS task cần thiết để đổi theme. Publish thành công không bảo đảm server đã áp dụng thay đổi.
 
 ### Notes
@@ -869,7 +896,11 @@ replaced = await _createNotes.recreateNote(
 
 Hàm `func` hỗ trợ `check`, `create`, `delete`, `recreate`. Văn bản hoặc ID note rỗng trả lỗi. Module đặt thời hạn mặc định cho note là 24 giờ.
 
-`createNote` và `deleteNote` yêu cầu nội dung và ID là chuỗi có ít nhất một ký tự khác khoảng trắng. `recreateNote` kiểm tra cả hai trước khi xóa. Nếu đã xóa mà bước tạo báo lỗi, kết quả lỗi hoặc ngoại lệ `TransportError` mang cờ `deleted=True`. Server không khôi phục note cũ.
+`checkNote` chỉ trả `data["has_notes"]` khi Facebook gửi giá trị boolean. Nếu thiếu trường này hoặc giá trị sai kiểu, hãy xử lý `error=1` trước khi quyết định tạo note.
+
+`createNote` và `deleteNote` yêu cầu nội dung và ID là chuỗi có ít nhất một ký tự khác khoảng trắng. Thư viện không tự gửi lại hai lệnh này, kể cả khi hết thời gian chờ.
+
+`recreateNote` kiểm tra cả hai giá trị trước khi xóa và chỉ tạo note mới khi Facebook xác nhận đã xóa note cũ. Nếu bước tạo báo lỗi, kết quả lỗi hoặc ngoại lệ `TransportError` mang cờ `deleted=True`. Server không khôi phục note cũ.
 
 ---
 

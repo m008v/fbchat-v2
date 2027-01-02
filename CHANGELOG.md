@@ -9,6 +9,36 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [2.4.4] - 2027-01-03
+
+### Changed
+
+- Tách phần đọc sự kiện và ngữ cảnh của handler khỏi `BotRouter`. Các
+  đường dẫn import hiện có vẫn dùng được.
+- Tách phần khởi động bridge, theo dõi RPC và xử lý trạng thái E2EE.
+  Phần đọc tin MQTT chuyển sang module riêng. `get_message()` và
+  `get_message_blocking()` vẫn dùng chung một hàng đợi.
+
+### Fixed
+
+- `listThemes()` và `checkNote()` trả lỗi nếu Facebook báo lỗi kèm dữ liệu
+  hoặc thiếu trường bắt buộc. Danh sách theme rỗng và `has_notes=False`
+  vẫn là kết quả hợp lệ.
+- `recreateNote()` chỉ tạo note mới khi Facebook xác nhận đã xóa note cũ.
+  Các truy vấn đọc chỉ thử lại khi gặp lỗi tạm thời. Thư viện không tự
+  gửi lại yêu cầu tạo hay xóa note.
+- Lỗi GraphQL của Theme và Notes không còn kèm nội dung trang HTML hay
+  chuỗi ngoại lệ HTTPX. Thư viện che các trường phiên như `cookieFacebook`
+  và `fb_dtsg` trong dữ liệu chẩn đoán.
+- `AccountTransport` giới hạn `retry_after` ở 30 giây khi làm mới token để
+  tránh báo thời gian chờ dài hơn do sai số làm tròn.
+- Bridge E2EE dọn các lệnh RPC khi mã hóa hoặc xếp hàng thất bại. Nếu luồng
+  ghi đã dừng, lệnh mới báo lỗi ngay thay vì chờ hết thời gian phản hồi.
+- `aconnect()` của sender E2EE nhận lệnh hủy đã xếp hàng ngay cả khi
+  handshake kết thúc trước khi event loop kịp chờ kết quả.
+- Listener MQTT bỏ qua callback đến muộn từ client cũ. Tin đang giải mã khi
+  listener dừng không còn lọt vào hàng đợi hoặc ghi đè trạng thái đồng bộ.
+
 ## [2.4.3] - 2026-12-28
 
 ### Changed
@@ -998,7 +1028,8 @@ và phát hành các file tĩnh từ nhánh `main`.
 
 ---
 
-[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.3...HEAD
+[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.4...HEAD
+[2.4.4]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.4
 [2.4.3]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.3
 [2.4.2]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.2
 [2.4.1]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.1

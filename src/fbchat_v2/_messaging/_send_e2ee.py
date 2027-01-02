@@ -345,6 +345,10 @@ class api:
             self._detach_bridge(attempt)
             raise
         try:
+            # shield() trả về ngay nếu worker đã xong. Cho event loop xử lý
+            # lệnh hủy đã xếp hàng trước khi công bố kết nối.
+            if worker.done():
+                await asyncio.sleep(0)
             await asyncio.shield(worker)
         except asyncio.CancelledError:
             bridge = self._detach_bridge(attempt)

@@ -4,17 +4,16 @@
 from __future__ import annotations
 
 import asyncio
-import itertools
 import json
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Any, Optional, TypeVar
+from typing import Any, Optional
 
 from fbchat_v2._core._console import safe_print as _safe_print
 from fbchat_v2._core._http import current_account_transport
@@ -26,35 +25,36 @@ from fbchat_v2._messaging._bridge_binary import (
 )
 from fbchat_v2._messaging._bridge_errors import (
     BridgeError,
-    BridgeStartupError,
     DELIVERY_STATUS_UNKNOWN,
     _MESSAGE_SEND_METHODS,
     _MUTATING_METHODS,
     _BridgeConnectionError,
-    _classify_bridge_connection_error,
     _decode_bridge_response,
     _status_connection_error,
     _terminal_event_reason,
     _validate_bridge_hello,
 )
 from fbchat_v2._messaging._bridge_event_queue import _BridgeEventQueue, _recovery_marker
-from fbchat_v2._messaging._bridge_pipes import close_process_pipes, request_eof
+from fbchat_v2._messaging._bridge_pipes import close_process_pipes, drain_stderr, request_eof
 from fbchat_v2._messaging._bridge_redaction import (
     _is_valid_bridge_event,
     _redact_bridge_text,
 )
+from fbchat_v2._messaging._bridge_rpc import _PendingRPCs, _encode_request
+from fbchat_v2._messaging._bridge_startup import _BridgeStartup
 from fbchat_v2._messaging._reconnect import ReconnectPolicy
 
-_T = TypeVar("_T")
 _E2EE_SEND_DEADLINE_ERROR = "sendE2EEMessage deadline expired before bridge write"
 _LEASE_ERROR = "Account lease no longer permits sending"
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class _WriteRequest:
     line: bytes
-    result: Queue[BaseException | None]
-    cancelled: threading.Event
+    result: Queue[BaseException | None] = field(
+        default_factory=lambda: Queue(maxsize=1)
+    )
+    cancelled: threading.Event = field(default_factory=threading.Event)
     send_deadline: tuple[float, int] | None = None
     method: str = ""
 
@@ -109,9 +109,7 @@ class _BridgeRPCProcess:
         self._on_terminal: Callable[[str], None] | None = None
         self._connection_revision = 0
         self._dropped_event_count = 0
-        self._next_id = itertools.count(1)
-        self._pending: dict[int, tuple[int, Queue[dict[str, Any]]]] = {}
-        self._pending_lock = threading.Lock()
+        self._pending = _PendingRPCs()
         self._write_lock = threading.Lock()
         self._state_lock = threading.RLock()
         self._rpc_condition = threading.Condition()
@@ -249,8 +247,14 @@ class _BridgeRPCProcess:
                     name=f"bridge-reader-{generation}",
                 )
                 self._stderr_thread = threading.Thread(
-                    target=self._drain_stderr,
+                    target=drain_stderr,
                     args=(proc,),
+                    kwargs={
+                        "stop_event": self._stop_event,
+                        "log_stderr": self._log_stderr,
+                        "chunk_size": self.STDERR_READ_CHUNK_BYTES,
+                        "line_limit": self.MAX_STDERR_LINE_BYTES,
+                    },
                     daemon=True,
                     name=f"bridge-stderr-{generation}",
                 )
@@ -272,64 +276,6 @@ class _BridgeRPCProcess:
             raise
 
     # ------------------------------------------------------------------
-    def _drain_stderr(self, proc: subprocess.Popen[bytes]) -> None:
-        assert proc.stderr is not None
-        pending = bytearray()
-        discarding = False
-        while True:
-            try:
-                chunk = proc.stderr.read(self.STDERR_READ_CHUNK_BYTES)
-            except (OSError, ValueError):
-                # Đóng pipe trong shutdown có thể đánh thức reader bằng lỗi.
-                if self._log_stderr and not self._stop_event.is_set():
-                    _safe_print(
-                        "[bridge stderr] read failed (details hidden)", file=sys.stderr
-                    )
-                return
-            if not chunk:
-                break
-            if not self._log_stderr:
-                continue
-
-            start = 0
-            while start < len(chunk):
-                newline = chunk.find(b"\n", start)
-                end = len(chunk) if newline < 0 else newline
-                if not discarding:
-                    if len(pending) + end - start > self.MAX_STDERR_LINE_BYTES:
-                        pending.clear()
-                        discarding = True
-                        # Không log prefix/tail: secret có thể nằm qua ranh giới
-                        # chunk hoặc là field của một JSON line chưa hoàn chỉnh.
-                        _safe_print(
-                            "[bridge stderr] discarded oversized log line "
-                            "(content hidden)",
-                            file=sys.stderr,
-                        )
-                    else:
-                        pending.extend(chunk[start:end])
-                if newline < 0:
-                    break
-                if not discarding:
-                    self._log_stderr_line(pending)
-                pending.clear()
-                discarding = False
-                start = newline + 1
-
-        if pending and not discarding:
-            self._log_stderr_line(pending)
-
-    @staticmethod
-    def _log_stderr_line(raw: bytearray) -> None:
-        # Decode cả dòng để không làm hỏng UTF-8 bị chia giữa hai lần đọc.
-        line = raw.decode("utf-8", errors="replace").rstrip()
-        try:
-            redacted = _redact_bridge_text(line)
-        except RecursionError:
-            # JSON lồng quá sâu vẫn có thể nhỏ hơn giới hạn byte của dòng.
-            redacted = "discarded malformed log line (content hidden)"
-        _safe_print(f"[bridge stderr] {redacted}", file=sys.stderr)
-
     @staticmethod
     def _fail_queued_writes(
         requests: Queue[_WriteRequest | None],
@@ -501,17 +447,7 @@ class _BridgeRPCProcess:
                     self._enqueue_event(event, origin=(proc, generation))
                     continue
 
-                mid = msg.get("id")
-                if type(mid) is not int:
-                    continue
-                with self._pending_lock:
-                    pending = self._pending.get(mid)
-                    if pending is not None and pending[0] == generation:
-                        self._pending.pop(mid, None)
-                    else:
-                        pending = None
-                if pending is not None:
-                    pending[1].put(msg)
+                self._pending.deliver(generation, msg)
         except (OSError, ValueError) as exc:
             # A terminal event callback may have closed this reader's own pipe.
             if self._stop_event.is_set() and getattr(proc.stdout, "closed", False):
@@ -533,21 +469,11 @@ class _BridgeRPCProcess:
         # không được lấy queue global rồi vô tình dừng writer generation mới.
         self._taint_generation(proc, generation)
         writer_queue.put(None)
-        self._fail_pending_generation(generation, "bridge process exited")
+        self._pending.fail("bridge process exited", generation=generation)
         self._enqueue_event(
             {"type": "closed", "data": {"generation": generation}},
             origin=(proc, generation),
         )
-
-    def _fail_pending_generation(self, generation: int, error: str) -> None:
-        failed: list[Queue[dict[str, Any]]] = []
-        with self._pending_lock:
-            for request_id, (request_generation, queue) in list(self._pending.items()):
-                if request_generation == generation:
-                    self._pending.pop(request_id, None)
-                    failed.append(queue)
-        for queue in failed:
-            queue.put({"ok": False, "error": error})
 
     def _snapshot_process(self) -> tuple[subprocess.Popen[bytes], int]:
         with self._state_lock:
@@ -662,33 +588,44 @@ class _BridgeRPCProcess:
             params = {**(params or {}), "deadlineUnixMs": deadline_unix_ms}
         proc, generation = self._snapshot_process()
 
-        rid = next(self._next_id)
-        q: Queue[dict[str, Any]] = Queue(maxsize=1)
-        with self._pending_lock:
-            self._pending[rid] = (generation, q)
-
-        payload = {"id": rid, "method": method, "params": params or {}}
-        try:
-            line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
-        except (TypeError, ValueError) as exc:
-            with self._pending_lock:
-                self._pending.pop(rid, None)
-            raise BridgeError(f"{method}: request is not JSON serializable") from exc
-        if len(line) > self.MAX_RPC_REQUEST_BYTES:
-            with self._pending_lock:
-                self._pending.pop(rid, None)
-            raise BridgeError(f"{method}: request exceeds the 150 MiB JSON-RPC limit")
-        write_request = _WriteRequest(
+        request_id = self._pending.next_id()
+        request = _WriteRequest(
             method=method,
-            line=line,
-            result=Queue(maxsize=1),
-            cancelled=threading.Event(),
+            line=_encode_request(
+                request_id, method, params, limit=self.MAX_RPC_REQUEST_BYTES
+            ),
             send_deadline=send_deadline,
         )
+        try:
+            response = self._submit_rpc(proc, generation, request_id, request)
+            try:
+                write_error = request.result.get(
+                    timeout=max(0.0, deadline - time.monotonic())
+                )
+                if write_error is not None:
+                    if isinstance(write_error, BridgeError):
+                        raise write_error
+                    raise BridgeError(f"write failed: {write_error}") from write_error
+                message = response.get(timeout=max(0.0, deadline - time.monotonic()))
+            except Empty:
+                self._taint_generation(proc, generation)
+                request.cancelled.set()
+                raise BridgeError(f"{method} timed out after {timeout}s")
+            return _decode_bridge_response(method, message)
+        finally:
+            self._pending.discard(request_id)
+
+    def _submit_rpc(
+        self,
+        proc: subprocess.Popen[bytes],
+        generation: int,
+        request_id: int,
+        request: _WriteRequest,
+    ) -> Queue[dict[str, Any]]:
+        # Reader có thể đã dừng writer trong lúc mã hóa JSON, dù watchdog
+        # chưa kịp thay tiến trình. Không xếp yêu cầu sau tín hiệu dừng.
         with self._state_lock:
-            if write_request.expired():
-                with self._pending_lock:
-                    self._pending.pop(rid, None)
+            if request.expired():
                 raise BridgeError(_E2EE_SEND_DEADLINE_ERROR)
             if (
                 self._closed
@@ -696,39 +633,16 @@ class _BridgeRPCProcess:
                 or self._proc is not proc
                 or self._generation != generation
             ):
-                with self._pending_lock:
-                    self._pending.pop(rid, None)
                 raise BridgeError("bridge generation changed before request write")
-            # Enqueue cùng critical section với generation validation. Vì Queue
-            # không bounded, put không block; close() chỉ có thể xếp sentinel
-            # sau mọi request đã được chấp nhận.
-            self._writer_queue.put(write_request)
-        try:
-            write_error = write_request.result.get(
-                timeout=max(0.0, deadline - time.monotonic())
-            )
-        except Empty:
-            self._taint_generation(proc, generation)
-            write_request.cancelled.set()
-            with self._pending_lock:
-                self._pending.pop(rid, None)
-            raise BridgeError(f"{method} timed out after {timeout}s")
-        if write_error is not None:
-            with self._pending_lock:
-                self._pending.pop(rid, None)
-            if isinstance(write_error, BridgeError):
-                raise write_error
-            raise BridgeError(f"write failed: {write_error}") from write_error
-
-        try:
-            resp = q.get(timeout=max(0.0, deadline - time.monotonic()))
-        except Empty:
-            self._taint_generation(proc, generation)
-            with self._pending_lock:
-                self._pending.pop(rid, None)
-            raise BridgeError(f"{method} timed out after {timeout}s")
-
-        return _decode_bridge_response(method, resp)
+            if proc.poll() is not None:
+                raise BridgeError("bridge process exited")
+            if self._timed_out_generation == generation:
+                raise BridgeError(
+                    "bridge generation is recovering after an RPC timeout"
+                )
+            response = self._pending.register(request_id, generation)
+            self._writer_queue.put(request)
+            return response
 
     async def call(
         self,
@@ -797,113 +711,20 @@ class _BridgeRPCProcess:
             # Keep legacy direct ``_BridgeProcess`` callers compatible only
             # when they do not request the new reconnect behavior.
             self._reconnect_policy = reconnect_policy
-        policy = reconnect_policy or self._reconnect_policy
-        replacement_attempt = 0
+        startup = _BridgeStartup(self, self._reconnect_policy, on_retry)
         self._begin_recovery_transaction()
         try:
-            while True:
-                try:
-                    return self._connect_client_generation(
-                        connect_cfg,
-                        enable_e2ee=enable_e2ee,
-                        policy=policy,
-                        on_retry=on_retry,
-                    )
-                except BridgeStartupError as exc:
-                    if (
-                        self._terminal_reason
-                        or not self._generation_requires_replacement()
-                    ):
-                        raise
-                    if self._memory_only_e2ee and self._new_client_started:
-                        loss = _BridgeConnectionError(
-                            "device_state_lost", retryable=False, permanent=True
-                        )
-                        raise BridgeStartupError(exc.phase, loss) from loss
-                    if _classify_bridge_connection_error(exc) != "network":
-                        raise
-                    replacement_attempt += 1
-                    if policy is None or not policy.allows(replacement_attempt):
-                        raise
-                    delay = policy.delay(replacement_attempt)
-                    if on_retry is not None:
-                        on_retry("network", replacement_attempt, delay)
-                    if self._stop_event.wait(delay):
-                        raise BridgeError("bridge process is closing") from exc
-
-                # Replace outside the handler so a spawn failure cannot inherit
-                # the previous network error through Python's __context__.
-                failed_proc: subprocess.Popen[bytes] | None
-                try:
-                    failed_proc, _ = self._snapshot_process()
-                except BridgeError:
-                    failed_proc = getattr(self, "_proc", None)
-                if failed_proc is not None:
-                    self._terminate_process(failed_proc)
-                self._spawn()
-                self._client_initialized = False
-                self._new_client_started = False
+            return startup.connect(connect_cfg, enable_e2ee=enable_e2ee)
         finally:
             self._end_recovery_transaction()
 
-    def _connect_client_generation(
-        self,
-        connect_cfg: dict[str, Any],
-        *,
-        enable_e2ee: bool,
-        policy: ReconnectPolicy | None,
-        on_retry: Callable[[str, int, float], None] | None,
-    ) -> dict[str, Any]:
-        contract = self._run_startup_phase_with_retry(
-            "contract", self._validate_contract, policy=policy, on_retry=on_retry
-        )
-        if connect_cfg.get("proxy") and "accountProxy" not in contract["capabilities"]:
-            raise BridgeError("Bridge chưa hỗ trợ proxy theo tài khoản.")
-        self._memory_only_e2ee = bool(
-            enable_e2ee and connect_cfg.get("e2eeMemoryOnly") is True
-        )
-        self._new_client_started = True
-        self._run_startup_phase(
-            "new client",
-            lambda: self.call_blocking(
-                "newClient", connect_cfg, timeout=self.NEW_CLIENT_TIMEOUT
-            ),
-        )
-        self._client_initialized = True
-        info = self._run_startup_phase_with_retry(
-            "regular connect",
-            lambda: self.call_blocking("connect", timeout=self.REGULAR_CONNECT_TIMEOUT),
-            policy=policy,
-            on_retry=on_retry,
-        )
-        self._run_startup_phase_with_retry(
-            "regular ready",
-            lambda: self._wait_for_connection(
-                require_e2ee=False,
-                timeout=self.REGULAR_READY_TIMEOUT,
-            ),
-            policy=policy,
-            on_retry=on_retry,
-        )
-        if enable_e2ee:
-            self._run_startup_phase_with_retry(
-                "E2EE connect",
-                lambda: self.call_blocking(
-                    "connectE2EE", timeout=self.E2EE_CONNECT_TIMEOUT
-                ),
-                policy=policy,
-                on_retry=on_retry,
-            )
-            self._run_startup_phase_with_retry(
-                "E2EE ready",
-                lambda: self._wait_for_connection(
-                    require_e2ee=True,
-                    timeout=self.E2EE_READY_TIMEOUT,
-                ),
-                policy=policy,
-                on_retry=on_retry,
-            )
-        return info
+    def _replace_generation(self) -> None:
+        with self._state_lock:
+            failed_proc = self._proc
+        self._terminate_process(failed_proc)
+        self._spawn()
+        self._client_initialized = False
+        self._new_client_started = False
 
     def _generation_requires_replacement(self) -> bool:
         with self._state_lock:
@@ -927,40 +748,6 @@ class _BridgeRPCProcess:
         if enable_e2ee:
             timeout += cls.E2EE_CONNECT_TIMEOUT + cls.E2EE_READY_TIMEOUT
         return timeout
-
-    @staticmethod
-    def _run_startup_phase(phase: str, action: Callable[[], _T]) -> _T:
-        try:
-            return action()
-        except (KeyboardInterrupt, SystemExit):
-            raise
-        except BaseException as exc:
-            raise BridgeStartupError(phase, exc) from exc
-
-    def _run_startup_phase_with_retry(
-        self,
-        phase: str,
-        action: Callable[[], _T],
-        *,
-        policy: ReconnectPolicy | None,
-        on_retry: Callable[[str, int, float], None] | None,
-    ) -> _T:
-        attempt = 0
-        while True:
-            try:
-                return self._run_startup_phase(phase, action)
-            except BridgeStartupError as exc:
-                reason = _classify_bridge_connection_error(exc)
-                if self._terminal_reason or self._generation_requires_replacement():
-                    raise
-                attempt += 1
-                if reason != "network" or policy is None or not policy.allows(attempt):
-                    raise
-                delay = policy.delay(attempt)
-                if on_retry is not None:
-                    on_retry(reason, attempt, delay)
-                if self._stop_event.wait(delay):
-                    raise BridgeError("bridge process is closing") from exc
 
     def _terminate_process(
         self,
@@ -1002,7 +789,7 @@ class _BridgeRPCProcess:
         finally:
             close_process_pipes(proc, workers)
             if generation is not None:
-                self._fail_pending_generation(generation, "bridge terminated")
+                self._pending.fail("bridge terminated", generation=generation)
 
     # ------------------------------------------------------------------
     def close(self) -> None:
@@ -1022,13 +809,7 @@ class _BridgeRPCProcess:
         with self._state_lock:
             self._connect_cfg = {}
 
-        failed: list[Queue[dict[str, Any]]] = []
-        with self._pending_lock:
-            for _, queue in self._pending.values():
-                failed.append(queue)
-            self._pending.clear()
-        for queue in failed:
-            queue.put({"ok": False, "error": "bridge closed"})
+        self._pending.fail("bridge closed")
 
 
 __all__ = [

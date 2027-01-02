@@ -44,6 +44,7 @@ Các module trong `_features` và `_messaging` nên dùng lại những thành p
 ```text
 src/fbchat_v2/_core/
 ├── __init__.py          # Version và module exports
+├── _graphql.py          # Gửi truy vấn và xử lý lỗi cho Theme và Messenger Notes
 ├── _http.py             # httpx Client/AsyncClient transport
 ├── _session.py          # Cookie -> dataFB
 ├── _storage.py          # SessionStorage implementations
@@ -204,7 +205,8 @@ Client do thư viện tạo mặc định dùng 60 giây mỗi pha.
 
 Sau khi làm mới token, batch đọc danh sách thread được phát lại tối đa
 một lần. Nếu token mới tiếp tục bị bác, `session_refreshed=False` và
-`retry_after` là số giây còn phải chờ. Cơ chế refresh không phát lại lệnh ghi.
+`retry_after` là số giây còn phải chờ để làm mới token, tối đa 30 giây.
+Cơ chế refresh không phát lại lệnh ghi.
 
 Transport dùng chung:
 

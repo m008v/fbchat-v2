@@ -52,16 +52,23 @@ The package receives `dataFB` from `_core`. The application is responsible for s
 src/fbchat_v2/_messaging/
 ├── __init__.py
 ├── _bot.py                   # MessengerBot and BotManager
-├── _router.py                # BotRouter, BotContext, middleware, and event parser
+├── _bot_events.py            # BotEvent, BotMessage, BotAttachment, and EventKind
+├── _event_parser.py          # Convert bridge events to BotEvent
+├── _bot_context.py           # BotContext and actions available to handlers
+├── _router.py                # BotRouter, commands, middleware, and handler dispatch
 ├── _send.py                  # Regular text/attachment sending
 ├── _attachments.py           # File upload -> attachment ID
-├── _listening.py             # Regular MQTT listener
+├── _listening.py             # MQTT connection, sync, and reconnect loop
+├── _mqtt_payload.py          # Parse deltas and build sync requests
+├── _mqtt_receive.py          # Shared queue for blocking and async readers
 ├── _listening_e2ee.py        # Backward-compatible E2EE listener facade
 ├── _bridge_redaction.py      # Log/secret redaction and event shape guard
 ├── _bridge_errors.py         # Protocol constants and bridge error classifier
 ├── _bridge_binary.py         # Binary discovery, SHA-256 check, and download
-├── _bridge_pipes.py          # Wait for I/O workers and close each child process's pipes
-├── _bridge_process.py        # Subprocess RPC and stdin/stdout pipe loops
+├── _bridge_pipes.py          # Drain stderr, join workers, and close pipes
+├── _bridge_rpc.py            # Encode requests and match replies by ID and process
+├── _bridge_startup.py        # Initialize the client and retry connection steps
+├── _bridge_process.py        # Manage the child process, stdin, and stdout
 ├── _bridge_watchdog.py       # Health probe and generation respawn watchdog
 ├── _reconnect.py             # Retry policy and connection status
 ├── _bridge_actions.py        # Async JSON-RPC actions
@@ -76,6 +83,11 @@ src/fbchat_v2/_messaging/
 ├── README.md
 └── README_EN.md
 ```
+
+`parse_bridge_event()` checks incoming bridge data and builds a `BotEvent`.
+By default it skips messages when it identifies the bot as the sender.
+`BotRouter` selects matching handlers and passes each one a `BotContext`.
+Existing imports from `fbchat_v2` and `fbchat_v2._messaging._router` still work.
 
 ---
 
@@ -424,6 +436,11 @@ MQTT replaces `syncToken` and resets the retry count only when the accompanying
 sequence is valid and at least as recent as the stored value. The listener
 still delivers valid messages in a packet with a stale or malformed sequence.
 
+During reconnect, the listener ignores late callbacks from the old client.
+If you call `disconnect()` while the listener is decoding a message, it
+discards that message and leaves the sync position unchanged. You can still
+read messages that were already in the queue.
+
 Normalized event:
 
 ```python
@@ -569,6 +586,12 @@ socket reconnection. With `e2ee_memory_only=True`, a process crash reports
 and a dedicated `device_path` to retain state across processes.
 Monitor `connection_status`, the listener task, and `bridge_fatal`; see
 [DOCS](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại) for configuration.
+
+Each RPC reply must match both the request ID and the bridge process that
+received the request. If the child process or its writer stops while Python
+is preparing a request, the call fails before it can enter the old queue.
+When the watchdog replaces the process, it restores the connection without
+resending messages that were waiting for acknowledgment.
 
 ---
 
@@ -730,6 +753,8 @@ An empty ID raises `ValueError`. Invalid JSON or a Facebook error becomes an err
 
 ## 🎨 Themes and Messenger Notes
 
+`listThemes` and `checkNote` retry at most twice for transient network failures and selected HTTP errors such as 502 and 504. Both return an error if Facebook reports a GraphQL error alongside partial data.
+
 ### Themes
 
 ```python
@@ -749,7 +774,9 @@ await _changeTheme.func(
 )
 ```
 
-`findTheme` matches by ID, exact name, and then keyword. `changeTheme` publishes required LS tasks; publication is not server confirmation.
+`listThemes` accepts an empty list. If Facebook omits `messenger_thread_themes` or sends the wrong type, the function returns `error=1`.
+
+`findTheme` matches by ID, exact name, and then keyword. `changeTheme` publishes the required LS tasks. Facebook can still reject the change after publication.
 
 ### Notes
 
@@ -772,7 +799,11 @@ replaced = await _createNotes.recreateNote(
 
 The `func` entry point supports `check`, `create`, `delete`, and `recreate`. Empty text or note IDs produce an error. The module sets a default lifetime of 24 hours for notes.
 
-`createNote` and `deleteNote` require the text and ID to be strings containing at least one non-whitespace character. `recreateNote` checks both values before deleting anything. If creation fails after a confirmed deletion, the error result or `TransportError` carries `deleted=True`. The server cannot roll back the deletion.
+`checkNote` returns `data["has_notes"]` only when Facebook supplies a boolean. If the field is missing or has the wrong type, handle `error=1` before deciding whether to create a note.
+
+`createNote` and `deleteNote` require the text and ID to be strings containing at least one non-whitespace character. The library never retries either operation automatically, even after a timeout.
+
+`recreateNote` checks both values before deleting anything and waits for Facebook to confirm deletion before creating the new note. If creation fails, the error result or `TransportError` carries `deleted=True`. The server cannot roll back the deletion.
 
 ---
 

@@ -18,9 +18,7 @@ import secrets
 import time
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from fbchat_v2._messaging._router import (
-    BotMessage,
-)
+from fbchat_v2._messaging._bot_events import BotMessage
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
