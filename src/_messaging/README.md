@@ -644,6 +644,11 @@ process mới, chọn `e2ee_memory_only=False` cùng `device_path` riêng.
 Theo dõi `connection_status`, listener task và `bridge_fatal`; xem cấu hình
 chi tiết trong [DOCS](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại).
 
+Mỗi phản hồi RPC chỉ được chuyển cho lệnh có cùng ID và thuộc cùng tiến trình.
+Nếu tiến trình hoặc luồng ghi dừng trong lúc Python chuẩn bị lệnh, bridge
+báo lỗi trước khi xếp lệnh vào hàng đợi cũ. Khi watchdog thay tiến trình,
+thư viện khôi phục kết nối và không tự gửi lại tin đang chờ xác nhận.
+
 ---
 
 ## 🌉 Bridge actions

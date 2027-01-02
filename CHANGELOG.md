@@ -22,6 +22,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
   và `fb_dtsg` trong dữ liệu chẩn đoán.
 - `AccountTransport` giới hạn `retry_after` ở 30 giây khi làm mới token để
   tránh báo thời gian chờ dài hơn do sai số làm tròn.
+- Bridge E2EE dọn các lệnh RPC khi mã hóa hoặc xếp hàng thất bại. Nếu luồng
+  ghi đã dừng, lệnh mới báo lỗi ngay thay vì chờ hết thời gian phản hồi.
 
 ## [2.4.3] - 2026-12-28
 

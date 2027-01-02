@@ -662,20 +662,12 @@ class _BridgeRPCProcess:
         proc, generation = self._snapshot_process()
 
         rid = next(self._next_id)
-        q: Queue[dict[str, Any]] = Queue(maxsize=1)
-        with self._pending_lock:
-            self._pending[rid] = (generation, q)
-
         payload = {"id": rid, "method": method, "params": params or {}}
         try:
             line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
         except (TypeError, ValueError) as exc:
-            with self._pending_lock:
-                self._pending.pop(rid, None)
             raise BridgeError(f"{method}: request is not JSON serializable") from exc
         if len(line) > self.MAX_RPC_REQUEST_BYTES:
-            with self._pending_lock:
-                self._pending.pop(rid, None)
             raise BridgeError(f"{method}: request exceeds the 150 MiB JSON-RPC limit")
         write_request = _WriteRequest(
             method=method,
@@ -684,50 +676,53 @@ class _BridgeRPCProcess:
             cancelled=threading.Event(),
             send_deadline=send_deadline,
         )
-        with self._state_lock:
-            if write_request.expired():
-                with self._pending_lock:
-                    self._pending.pop(rid, None)
-                raise BridgeError(_E2EE_SEND_DEADLINE_ERROR)
-            if (
-                self._closed
-                or self._stop_event.is_set()
-                or self._proc is not proc
-                or self._generation != generation
-            ):
-                with self._pending_lock:
-                    self._pending.pop(rid, None)
-                raise BridgeError("bridge generation changed before request write")
-            # Enqueue cùng critical section với generation validation. Vì Queue
-            # không bounded, put không block; close() chỉ có thể xếp sentinel
-            # sau mọi request đã được chấp nhận.
-            self._writer_queue.put(write_request)
+        response: Queue[dict[str, Any]] = Queue(maxsize=1)
         try:
-            write_error = write_request.result.get(
-                timeout=max(0.0, deadline - time.monotonic())
-            )
-        except Empty:
-            self._taint_generation(proc, generation)
-            write_request.cancelled.set()
-            with self._pending_lock:
-                self._pending.pop(rid, None)
-            raise BridgeError(f"{method} timed out after {timeout}s")
-        if write_error is not None:
-            with self._pending_lock:
-                self._pending.pop(rid, None)
-            if isinstance(write_error, BridgeError):
-                raise write_error
-            raise BridgeError(f"write failed: {write_error}") from write_error
+            with self._state_lock:
+                if write_request.expired():
+                    raise BridgeError(_E2EE_SEND_DEADLINE_ERROR)
+                # Reader có thể đã dừng writer trong lúc mã hóa JSON, dù
+                # watchdog chưa kịp thay tiến trình bằng generation khác.
+                if (
+                    self._closed
+                    or self._stop_event.is_set()
+                    or self._proc is not proc
+                    or self._generation != generation
+                ):
+                    raise BridgeError("bridge generation changed before request write")
+                if proc.poll() is not None:
+                    raise BridgeError("bridge process exited")
+                if self._timed_out_generation == generation:
+                    raise BridgeError(
+                        "bridge generation is recovering after an RPC timeout"
+                    )
+                # Đăng ký trước khi ghi. Cùng khóa với close() để tín hiệu
+                # dừng không vượt qua yêu cầu vừa được chấp nhận.
+                with self._pending_lock:
+                    self._pending[rid] = (generation, response)
+                self._writer_queue.put(write_request)
 
-        try:
-            resp = q.get(timeout=max(0.0, deadline - time.monotonic()))
-        except Empty:
-            self._taint_generation(proc, generation)
+            try:
+                write_error = write_request.result.get(
+                    timeout=max(0.0, deadline - time.monotonic())
+                )
+            except Empty:
+                self._taint_generation(proc, generation)
+                write_request.cancelled.set()
+                raise BridgeError(f"{method} timed out after {timeout}s")
+            if write_error is not None:
+                if isinstance(write_error, BridgeError):
+                    raise write_error
+                raise BridgeError(f"write failed: {write_error}") from write_error
+            try:
+                resp = response.get(timeout=max(0.0, deadline - time.monotonic()))
+            except Empty:
+                self._taint_generation(proc, generation)
+                raise BridgeError(f"{method} timed out after {timeout}s")
+            return _decode_bridge_response(method, resp)
+        finally:
             with self._pending_lock:
                 self._pending.pop(rid, None)
-            raise BridgeError(f"{method} timed out after {timeout}s")
-
-        return _decode_bridge_response(method, resp)
 
     async def call(
         self,

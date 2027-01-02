@@ -577,6 +577,12 @@ and a dedicated `device_path` to retain state across processes.
 Monitor `connection_status`, the listener task, and `bridge_fatal`; see
 [DOCS](https://github.com/m008v/fbchat-v2/blob/main/docs/messaging/e2ee.md#tự-nối-lại) for configuration.
 
+Each RPC reply must match both the request ID and the bridge process that
+received the request. If the child process or its writer stops while Python
+is preparing a request, the call fails before it can enter the old queue.
+When the watchdog replaces the process, it restores the connection without
+resending messages that were waiting for acknowledgment.
+
 ---
 
 ## 🌉 Bridge actions
