@@ -9,7 +9,11 @@ from typing import Any
 from fbchat_v2._core._console import safe_print as _safe_print
 
 
-def decode_sync_payload(raw: bytes) -> tuple[dict[str, Any], str | None] | None:
+def decode_sync_payload(
+    raw: bytes,
+) -> (
+    tuple[dict[str, Any], str | None] | None
+):  # Kiểm tra lô tin và trích token đồng bộ.
     """Kiểm tra cả lô trước khi phát tin hoặc thay đổi trạng thái đồng bộ."""
     try:
         payload = json.loads(raw.decode("utf-8"))
@@ -33,7 +37,7 @@ def decode_sync_payload(raw: bytes) -> tuple[dict[str, Any], str | None] | None:
     return payload, sync_token
 
 
-def fresh_body_results() -> dict[str, Any]:
+def fresh_body_results() -> dict[str, Any]:  # Tạo bộ trường mặc định cho một tin mới.
     return {
         "body": None,
         "timestamp": 0,
@@ -45,7 +49,7 @@ def fresh_body_results() -> dict[str, Any]:
     }
 
 
-def body_from_delta(delta: object) -> dict[str, Any] | None:
+def body_from_delta(delta: object) -> dict[str, Any] | None:  # Lấy tin và tệp đầu tiên.
     if not isinstance(delta, dict):
         return None
     metadata = delta.get("messageMetadata")
@@ -89,7 +93,7 @@ def body_from_delta(delta: object) -> dict[str, Any] | None:
 
 def sync_request(
     facebook_id: object, seq_id: int, sync_token: str | None
-) -> tuple[str, dict[str, object]]:
+) -> tuple[str, dict[str, object]]:  # Chọn tạo hàng đợi hoặc lấy thay đổi theo token.
     queue: dict[str, object] = {
         "sync_api_version": 10,
         "max_deltas_able_to_process": 1000,

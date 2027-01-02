@@ -41,7 +41,9 @@ _REASONS = frozenset(
 )
 
 
-def run_listener_worker(action: Callable[[], None]) -> asyncio.Future[None]:
+def run_listener_worker(
+    action: Callable[[], None],
+) -> asyncio.Future[None]:  # Chạy tác vụ listener trên luồng riêng.
     """Run a listener or its stop hook independently of the default RPC pool."""
     loop = asyncio.get_running_loop()
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fbchat-listener")
@@ -58,10 +60,10 @@ def run_listener_worker(action: Callable[[], None]) -> asyncio.Future[None]:
 
 async def finish_listener_worker(
     worker: asyncio.Future[None], stop: Callable[[], None] | None
-) -> None:
+) -> None:  # Chờ dọn dẹp xong dù bị hủy nhiều lần.
     """Finish cancellation cleanup even if the caller is cancelled repeatedly."""
 
-    async def cleanup() -> None:
+    async def cleanup() -> None:  # Yêu cầu dừng rồi chờ worker kết thúc.
         if stop is not None:
             try:
                 await run_listener_worker(stop)
@@ -95,7 +97,7 @@ class ReconnectPolicy:
     max_attempts: int | None = None
     stable_reset_after: float = 60.0
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # Kiểm tra các giới hạn kết nối lại.
         if not isinstance(self.enabled, bool):
             raise ValueError("enabled must be a bool")
         for name in (
@@ -126,17 +128,17 @@ class ReconnectPolicy:
             raise ValueError("max_attempts must be a non-negative int or None")
 
     @staticmethod
-    def _validate_attempt(attempt: int) -> None:
+    def _validate_attempt(attempt: int) -> None:  # Kiểm tra số lần thử bắt đầu từ 1.
         if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 1:
             raise ValueError("attempt must be a positive int")
 
-    def allows(self, attempt: int) -> bool:
+    def allows(self, attempt: int) -> bool:  # Kiểm tra còn được phép thử lại hay không.
         self._validate_attempt(attempt)
         return self.enabled and (
             self.max_attempts is None or attempt <= self.max_attempts
         )
 
-    def delay(self, attempt: int) -> float:
+    def delay(self, attempt: int) -> float:  # Tính độ trễ thử lại có jitter.
         self._validate_attempt(attempt)
         if self.multiplier == 1 or self.initial_delay == self.max_delay:
             base = self.initial_delay
@@ -165,7 +167,7 @@ class ReconnectPolicy:
 class ConnectionFailure(RuntimeError):
     """A safe, machine-readable connection failure without provider payloads."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str) -> None:  # Chỉ cho phép thử lại với lỗi mạng.
         self.reason = reason if reason in _REASONS else "unknown"
         self.failure_code = self.reason
         self.retryable = self.reason == "network"
@@ -175,7 +177,9 @@ class ConnectionFailure(RuntimeError):
 class ConnectionStateTracker:
     """Thread-safe snapshots; callbacks never receive exceptions or credentials."""
 
-    def __init__(self, callback: ConnectionCallback | None = None) -> None:
+    def __init__(
+        self, callback: ConnectionCallback | None = None
+    ) -> None:  # Khởi tạo trạng thái đã dừng và callback.
         if callback is not None and not callable(callback):
             raise TypeError("connection callback must be callable or None")
         self._lock = threading.Lock()
@@ -187,11 +191,13 @@ class ConnectionStateTracker:
             "next_retry_in": 0.0,
         }
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self) -> dict[str, Any]:  # Sao chép trạng thái dưới khóa.
         with self._lock:
             return dict(self._status)
 
-    def set_callback(self, callback: ConnectionCallback | None) -> None:
+    def set_callback(
+        self, callback: ConnectionCallback | None
+    ) -> None:  # Thay callback nhận trạng thái kết nối.
         if callback is not None and not callable(callback):
             raise TypeError("connection callback must be callable or None")
         with self._lock:
@@ -203,7 +209,7 @@ class ConnectionStateTracker:
         reason: str = "",
         attempt: int = 0,
         next_retry_in: float = 0.0,
-    ) -> None:
+    ) -> None:  # Báo thay đổi trạng thái sau khi nhả khóa.
         if not isinstance(state, str) or state not in _STATES:
             raise ValueError("invalid connection state")
         if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0:
@@ -241,7 +247,7 @@ class ConnectionStateTracker:
                 logging.getLogger(__name__).warning("Connection state callback failed")
 
 
-def classify_connection_error(error: BaseException) -> str:
+def classify_connection_error(error: BaseException) -> str:  # Phân loại lỗi kết nối.
     """Classify connection failures only; unknown failures are never retried."""
     current: BaseException | None = error
     seen: set[int] = set()

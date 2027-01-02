@@ -36,7 +36,7 @@ _URL = "https://www.facebook.com/messaging/save_thread_emoji/?source=thread_sett
 
 def _build_form(
     dataFB: dict[str, Any], threadID: str | int, newEmoji: str
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Ghép emoji mới với ID cuộc trò chuyện.
     if not newEmoji:
         raise ValueError("Emoji mới không được để trống.")
     data_form = formAll(dataFB, requireGraphql=False)
@@ -44,7 +44,7 @@ def _build_form(
     return data_form
 
 
-def _parse_result(payload: dict[str, Any]) -> dict[str, str]:
+def _parse_result(payload: dict[str, Any]) -> dict[str, str]:  # Đọc kết quả đổi emoji.
     failure = messaging_failure(payload)
     if failure is None:
         return formatResults("success", "Thay đổi emoji mặc định thành công.")
@@ -64,7 +64,7 @@ async def func(
     newEmoji: str,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, str]:
+) -> dict[str, str]:  # Đổi emoji mặc định của cuộc trò chuyện.
     payload = await post_form_json_async(
         _URL,
         _build_form(dataFB, threadID, newEmoji),

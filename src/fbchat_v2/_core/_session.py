@@ -46,11 +46,11 @@ REQUIRED_SESSION_FIELDS: tuple[str, ...] = (
 )
 
 
-def _has_value(value: Any) -> bool:
+def _has_value(value: Any) -> bool:  # Loại giá trị None và chuỗi trống.
     return value is not None and str(value).strip() != ""
 
 
-def _session_cookie(raw: str | None) -> str:
+def _session_cookie(raw: str | None) -> str:  # Bỏ dấu cách và tab ở hai đầu cookie.
     # Chỉ bỏ khoảng trắng HTTP ở hai đầu. Không xóa CR/LF trước khi kiểm tra.
     cookie = (raw or "").strip(" \t")
     if not cookie:
@@ -58,7 +58,7 @@ def _session_cookie(raw: str | None) -> str:
     return cookie
 
 
-def _report_home_error(error: httpx.HTTPError) -> None:
+def _report_home_error(error: httpx.HTTPError) -> None:  # Báo lỗi mà không lộ cookie.
     # HTTPX có thể chứa cả header Cookie hoặc URL trong nội dung ngoại lệ.
     if isinstance(error, httpx.HTTPStatusError):
         print(f"[session] Lỗi HTTP {error.response.status_code} khi lấy homepage.")
@@ -66,7 +66,7 @@ def _report_home_error(error: httpx.HTTPError) -> None:
         print(f"[session] Không thể lấy homepage Facebook ({type(error).__name__}).")
 
 
-def _build_home_request(setCookies: str) -> dict[str, Any]:
+def _build_home_request(setCookies: str) -> dict[str, Any]:  # Gắn cookie vào yêu cầu.
     return {
         "headers": {
             "authority": "www.facebook.com",
@@ -112,7 +112,9 @@ _SPLIT_DATA_LIST: list[list[str]] = [
 ]
 
 
-def _parse_home_response(html: str, setCookies: str) -> dict[str, Any] | None:
+def _parse_home_response(
+    html: str, setCookies: str
+) -> dict[str, Any] | None:  # Trích và kiểm tra token từ HTML trang chủ.
     """Parse HTML response từ Facebook homepage, trích xuất session tokens."""
     dictValueSaved: dict[str, Any] = {}
     for i in _SPLIT_DATA_LIST:
@@ -143,7 +145,7 @@ def _parse_home_response(html: str, setCookies: str) -> dict[str, Any] | None:
 
 def _resolve_cookies(
     setCookies: str | None, storage: SessionStorage | None
-) -> str | None:
+) -> str | None:  # Đọc kho nếu chưa truyền cookie.
     """Lấy cookie string từ tham số hoặc storage."""
     if setCookies is None and storage is not None:
         setCookies = storage.load()
@@ -152,7 +154,7 @@ def _resolve_cookies(
 
 def _dataGetHome_blocking(
     setCookies: str | None = None, storage: SessionStorage | None = None
-) -> dict[str, Any] | None:
+) -> dict[str, Any] | None:  # Tải trang chủ để tạo phiên đồng bộ.
     setCookies = _session_cookie(_resolve_cookies(setCookies, storage))
     if not setCookies:
         return None
@@ -170,7 +172,7 @@ def _dataGetHome_blocking(
 async def dataGetHome(
     setCookies: str | None = None,
     storage: SessionStorage | RedisSessionStorage | None = None,
-) -> dict[str, Any] | None:
+) -> dict[str, Any] | None:  # Khởi tạo phiên bất đồng bộ từ cookie.
     """Tạo phiên từ cookie. AccountTransport dùng chung client trong scope hiện tại."""
     from_storage = setCookies is None and storage is not None
     if setCookies is None:

@@ -38,7 +38,7 @@ class _BridgeProcess(_BridgeRPCProcess):
 
     _watchdog_thread: threading.Thread | None
 
-    def _probe_health(self) -> _BridgeHealth | None:
+    def _probe_health(self) -> _BridgeHealth | None:  # Kiểm tra bridge khi rảnh.
         _, generation = self._snapshot_process()
         with self._rpc_condition:
             if self._timed_out_generation == generation:
@@ -83,7 +83,7 @@ class _BridgeProcess(_BridgeRPCProcess):
 
     def start_watchdog(
         self, connect_cfg: dict[str, Any] | None = None, enable_e2ee: bool = True
-    ) -> threading.Thread:
+    ) -> threading.Thread:  # Khởi chạy hoặc dùng lại luồng giám sát.
         """Khởi động watchdog thread giám sát subprocess.
 
         Khi bridge crash, treo RPC hoặc mất kết nối quá lâu, watchdog sẽ:
@@ -115,14 +115,14 @@ class _BridgeProcess(_BridgeRPCProcess):
             thread.start()
             return thread
 
-    def _run_watchdog(self) -> None:
+    def _run_watchdog(self) -> None:  # Báo lỗi nếu luồng giám sát dừng bất thường.
         try:
             self._watchdog_loop()
         finally:
             if not self._stop_event.is_set() and self._terminal_reason is None:
                 self._emit_bridge_fatal(reason="unknown", retries=0)
 
-    def _watchdog_loop(self) -> None:
+    def _watchdog_loop(self) -> None:  # Theo dõi kết nối và phục hồi theo chính sách.
         failures = 0
         healthy_since = time.monotonic()
         unhealthy_checks = 0
@@ -237,7 +237,7 @@ class _BridgeProcess(_BridgeRPCProcess):
         *,
         attempt: int = 0,
         next_retry_in: float = 0.0,
-    ) -> None:
+    ) -> None:  # Xếp kết quả kiểm tra còn hiệu lực vào hàng đợi.
         state: dict[str, Any] = {
             "connected": health.connected,
             "e2eeConnected": health.e2ee_connected,
@@ -254,7 +254,9 @@ class _BridgeProcess(_BridgeRPCProcess):
             {"type": _BRIDGE_STATE_EVENT, "data": state}, probe_revision=revision
         )
 
-    def _emit_bridge_fatal(self, *, reason: str, retries: int) -> None:
+    def _emit_bridge_fatal(
+        self, *, reason: str, retries: int
+    ) -> None:  # Báo lý do dừng bridge và số lần đã thử lại.
         safe_reason = _safe_fatal_reason(reason)
         self._enqueue_event(
             {
@@ -265,17 +267,19 @@ class _BridgeProcess(_BridgeRPCProcess):
             }
         )
 
-    def _recovery_retry_allowed(self, attempt: int) -> bool:
+    def _recovery_retry_allowed(self, attempt: int) -> bool:  # Kiểm tra số lần thử lại.
         if self._reconnect_policy is not None:
             return self._reconnect_policy.allows(attempt)
         return attempt <= self.MAX_RETRIES
 
-    def _recovery_retry_delay(self, attempt: int) -> float:
+    def _recovery_retry_delay(self, attempt: int) -> float:  # Tính độ trễ phục hồi.
         if self._reconnect_policy is not None:
             return self._reconnect_policy.delay(attempt)
         return self.BASE_BACKOFF * (2 ** (attempt - 1))
 
-    def _enqueue_recovery_retry(self, reason: str, attempt: int, delay: float) -> None:
+    def _enqueue_recovery_retry(
+        self, reason: str, attempt: int, delay: float
+    ) -> None:  # Báo lần thử lại tiếp theo và thời gian chờ.
         self._enqueue_event(
             {
                 "type": _BRIDGE_STATE_EVENT,
@@ -290,7 +294,7 @@ class _BridgeProcess(_BridgeRPCProcess):
             }
         )
 
-    def _retire_current_generation(self) -> None:
+    def _retire_current_generation(self) -> None:  # Chặn RPC mới rồi dừng tiến trình.
         with self._state_lock:
             if self._closed or self._stop_event.is_set():
                 return
@@ -300,7 +304,9 @@ class _BridgeProcess(_BridgeRPCProcess):
         self._taint_generation(proc, generation)
         self._terminate_process(proc)
 
-    def _recover_process(self, failures: int) -> tuple[bool, int]:
+    def _recover_process(
+        self, failures: int
+    ) -> tuple[bool, int]:  # Thay tiến trình và kết nối lại theo cấu hình cũ.
         """Replace and replay a generation while external RPC calls are gated."""
         try:
             self._begin_recovery_transaction()

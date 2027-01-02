@@ -57,7 +57,7 @@ _ATTACHMENT_FIELDS = {
 }
 
 
-def _has_id(value: object) -> bool:
+def _has_id(value: object) -> bool:  # Chấp nhận chuỗi không trống hoặc số nguyên dương.
     if isinstance(value, str):
         return bool(value.strip())
     return type(value) is int and value > 0
@@ -71,7 +71,7 @@ def _validate_inputs(
     chat_type: str | None,
     reply_message: bool | None,
     message_id: str | None,
-) -> None:
+) -> None:  # Kiểm tra người nhận, nội dung, tệp và tin gốc.
     if isinstance(thread_id, list):
         if not thread_id or any(not str(item).strip() for item in thread_id):
             raise ValueError("Danh sách người nhận không được rỗng hoặc chứa ID rỗng.")
@@ -107,7 +107,7 @@ def _build_form(
     chat_type: str | None,
     reply_message: bool | None,
     message_id: str | None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chuẩn bị dữ liệu gửi cho nhóm hoặc cá nhân.
     attachment_ids = (
         attachment_id
         if attachment_id is None or isinstance(attachment_id, list)
@@ -170,7 +170,7 @@ def _build_form(
     return data_form
 
 
-def _parse_response(text: str) -> dict[str, Any]:
+def _parse_response(text: str) -> dict[str, Any]:  # Kiểm tra lỗi trước khi nhận ID tin.
     try:
         response = parse_json_response(text, strip_for_loop_prefix=True)
     except ValueError:
@@ -213,7 +213,7 @@ def _parse_response(text: str) -> dict[str, Any]:
 class api:
     """Messenger sender; mỗi lời gọi xây request độc lập và an toàn khi await."""
 
-    def __init__(self) -> None:
+    def __init__(self) -> None:  # Khởi tạo thuộc tính và nơi lưu kết quả gửi.
         self.properties = list(_PROPERTIES)
         self.results: dict[str, Any] = {}
 
@@ -229,7 +229,7 @@ class api:
         messageID: str | None = None,
         *,
         client: httpx.Client | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tin đồng bộ và lưu kết quả gần nhất.
         form = _build_form(
             dataFB,
             str(contentSend),
@@ -260,7 +260,7 @@ class api:
         messageID: str | None = None,
         *,
         client: httpx.AsyncClient | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tin bất đồng bộ và lưu kết quả gần nhất.
         form = _build_form(
             dataFB,
             str(contentSend),

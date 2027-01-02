@@ -13,13 +13,13 @@ _MAX_MEDIA_BYTES = 100 * 1024 * 1024
 _MAX_FILENAME_LENGTH = 255
 
 
-def _validate_thread_id(thread_id: int) -> int:
+def _validate_thread_id(thread_id: int) -> int:  # Chỉ nhận ID hội thoại int64 dương.
     if type(thread_id) is not int or not (0 < thread_id < 2**63):
         raise ValueError("thread_id phải là số nguyên dương 64-bit hợp lệ.")
     return thread_id
 
 
-def _validate_message_id(message_id: str) -> str:
+def _validate_message_id(message_id: str) -> str:  # Loại ID trống và ký tự điều khiển.
     if (
         not isinstance(message_id, str)
         or not message_id.strip()
@@ -31,7 +31,7 @@ def _validate_message_id(message_id: str) -> str:
     return message_id
 
 
-def _validate_filename(filename: str) -> str:
+def _validate_filename(filename: str) -> str:  # Chặn tên tệp chứa đường dẫn.
     if not isinstance(filename, str):
         raise ValueError("filename phải là chuỗi.")
     clean = filename.strip()
@@ -49,7 +49,7 @@ def _validate_filename(filename: str) -> str:
     return clean
 
 
-def _encode_media_bytes(data: bytes) -> str:
+def _encode_media_bytes(data: bytes) -> str:  # Đổi dữ liệu tối đa 100 MiB sang Base64.
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise ValueError("Dữ liệu media phải là bytes không rỗng.")
     if len(data) > _MAX_MEDIA_BYTES:
@@ -58,18 +58,22 @@ def _encode_media_bytes(data: bytes) -> str:
 
 
 class BridgeActions:
-    def __init__(self, bridge: _BridgeProcess) -> None:
+    def __init__(self, bridge: _BridgeProcess) -> None:  # Gắn các thao tác với bridge.
         self._bridge = bridge
 
-    def _call_blocking(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _call_blocking(
+        self, method: str, params: dict[str, Any]
+    ) -> dict[str, Any]:  # Gọi RPC và chờ kết quả trên luồng hiện tại.
         return self._bridge.call_blocking(method, params)
 
-    async def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _call(
+        self, method: str, params: dict[str, Any]
+    ) -> dict[str, Any]:  # Chờ phản hồi RPC mà không chặn vòng lặp.
         return await self._bridge.call(method, params)
 
     def send_reaction_blocking(
         self, thread_id: int, message_id: str, emoji: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Thả cảm xúc vào tin thường và chờ kết quả.
         return self._call_blocking(
             "sendReaction",
             {
@@ -81,7 +85,7 @@ class BridgeActions:
 
     async def send_reaction(
         self, thread_id: int, message_id: str, emoji: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Thả cảm xúc vào tin thường theo ID.
         return await self._call(
             "sendReaction",
             {
@@ -93,7 +97,7 @@ class BridgeActions:
 
     def send_e2ee_reaction_blocking(
         self, chat_jid: str, message_id: str, sender_jid: str, emoji: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Thả cảm xúc vào tin E2EE và chờ kết quả.
         return self._call_blocking(
             "sendE2EEReaction",
             {
@@ -106,7 +110,7 @@ class BridgeActions:
 
     async def send_e2ee_reaction(
         self, chat_jid: str, message_id: str, sender_jid: str, emoji: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Thả cảm xúc vào tin E2EE theo JID người gửi.
         return await self._call(
             "sendE2EEReaction",
             {
@@ -117,26 +121,34 @@ class BridgeActions:
             },
         )
 
-    def edit_message_blocking(self, message_id: str, new_text: str) -> dict[str, Any]:
+    def edit_message_blocking(
+        self, message_id: str, new_text: str
+    ) -> dict[str, Any]:  # Sửa tin thường và chờ phản hồi từ bridge.
         return self._call_blocking(
             "editMessage", {"messageId": message_id, "newText": new_text}
         )
 
-    async def edit_message(self, message_id: str, new_text: str) -> dict[str, Any]:
+    async def edit_message(
+        self, message_id: str, new_text: str
+    ) -> dict[str, Any]:  # Thay nội dung tin thường theo ID.
         return await self._call(
             "editMessage", {"messageId": message_id, "newText": new_text}
         )
 
-    def unsend_message_blocking(self, message_id: str) -> dict[str, Any]:
+    def unsend_message_blocking(
+        self, message_id: str
+    ) -> dict[str, Any]:  # Thu hồi tin thường và chờ phản hồi từ bridge.
         return self._call_blocking("unsendMessage", {"messageId": message_id})
 
-    async def unsend_message(self, message_id: str) -> dict[str, Any]:
+    async def unsend_message(
+        self, message_id: str
+    ) -> dict[str, Any]:  # Yêu cầu thu hồi tin thường theo ID.
         return await self._call("unsendMessage", {"messageId": message_id})
 
     @staticmethod
     def _e2ee_message_params(
         chat_jid: str, message_id: str, new_text: str | None = None
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Chuẩn bị tham số sửa hoặc thu hồi tin E2EE.
         params: dict[str, Any] = {
             "chatJid": normalize_chat_jid(chat_jid),
             "messageId": message_id,
@@ -147,7 +159,7 @@ class BridgeActions:
 
     def edit_e2ee_message_blocking(
         self, chat_jid: str, message_id: str, new_text: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Sửa tin E2EE và chờ phản hồi từ bridge.
         return self._call_blocking(
             "editE2EEMessage",
             self._e2ee_message_params(chat_jid, message_id, new_text),
@@ -155,7 +167,7 @@ class BridgeActions:
 
     async def edit_e2ee_message(
         self, chat_jid: str, message_id: str, new_text: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Thay nội dung tin E2EE theo JID và ID tin.
         return await self._call(
             "editE2EEMessage",
             self._e2ee_message_params(chat_jid, message_id, new_text),
@@ -163,14 +175,14 @@ class BridgeActions:
 
     def unsend_e2ee_message_blocking(
         self, chat_jid: str, message_id: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Thu hồi tin E2EE và chờ phản hồi từ bridge.
         return self._call_blocking(
             "unsendE2EEMessage", self._e2ee_message_params(chat_jid, message_id)
         )
 
     async def unsend_e2ee_message(
         self, chat_jid: str, message_id: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Yêu cầu thu hồi tin E2EE theo JID và ID tin.
         return await self._call(
             "unsendE2EEMessage", self._e2ee_message_params(chat_jid, message_id)
         )
@@ -181,7 +193,7 @@ class BridgeActions:
         is_typing: bool,
         is_group: bool = False,
         thread_type: int = 1,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi trạng thái gõ và chờ phản hồi từ bridge.
         return self._call_blocking(
             "sendTypingIndicator",
             {
@@ -198,7 +210,7 @@ class BridgeActions:
         is_typing: bool,
         is_group: bool = False,
         thread_type: int = 1,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi trạng thái gõ qua kênh thường.
         return await self._call(
             "sendTypingIndicator",
             {
@@ -209,25 +221,31 @@ class BridgeActions:
             },
         )
 
-    def mark_read_blocking(self, thread_id: int, watermark_ts: int) -> dict[str, Any]:
+    def mark_read_blocking(
+        self, thread_id: int, watermark_ts: int
+    ) -> dict[str, Any]:  # Đặt mốc đã đọc và chờ phản hồi từ bridge.
         return self._call_blocking(
             "markRead", {"threadId": thread_id, "watermarkTs": watermark_ts}
         )
 
-    async def mark_read(self, thread_id: int, watermark_ts: int) -> dict[str, Any]:
+    async def mark_read(
+        self, thread_id: int, watermark_ts: int
+    ) -> dict[str, Any]:  # Đánh dấu đã đọc đến thời điểm chỉ định.
         return await self._call(
             "markRead", {"threadId": thread_id, "watermarkTs": watermark_ts}
         )
 
     def send_e2ee_typing_blocking(
         self, chat_jid: str, is_typing: bool
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi trạng thái gõ qua E2EE và chờ kết quả.
         return self._call_blocking(
             "sendE2EETyping",
             {"chatJid": normalize_chat_jid(chat_jid), "isTyping": is_typing},
         )
 
-    async def send_e2ee_typing(self, chat_jid: str, is_typing: bool) -> dict[str, Any]:
+    async def send_e2ee_typing(
+        self, chat_jid: str, is_typing: bool
+    ) -> dict[str, Any]:  # Bật hoặc tắt trạng thái đang gõ qua E2EE.
         return await self._call(
             "sendE2EETyping",
             {"chatJid": normalize_chat_jid(chat_jid), "isTyping": is_typing},
@@ -242,7 +260,7 @@ class BridgeActions:
         ptt: bool,
         reply_to_id: str,
         reply_to_sender_jid: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Đóng gói âm thanh, thời lượng và cờ PTT.
         return {
             "chatJid": normalize_chat_jid(chat_jid),
             "data": _encode_media_bytes(data),
@@ -262,7 +280,7 @@ class BridgeActions:
         ptt: bool = True,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi âm thanh qua E2EE và chờ kết quả.
         return self._call_blocking(
             "sendE2EEAudio",
             self._audio_params(
@@ -285,7 +303,7 @@ class BridgeActions:
         ptt: bool = True,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi âm thanh hoặc tin thoại qua E2EE.
         return await self._call(
             "sendE2EEAudio",
             self._audio_params(
@@ -309,7 +327,7 @@ class BridgeActions:
         height: int,
         reply_to_id: str,
         reply_to_sender_jid: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Đóng gói ảnh E2EE kèm kích thước và chú thích.
         return {
             "chatJid": normalize_chat_jid(chat_jid),
             "data": _encode_media_bytes(data),
@@ -331,7 +349,7 @@ class BridgeActions:
         height: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi ảnh qua E2EE và chờ kết quả.
         return self._call_blocking(
             "sendE2EEImage",
             self._image_params(
@@ -356,7 +374,7 @@ class BridgeActions:
         height: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi ảnh kèm chú thích qua E2EE.
         return await self._call(
             "sendE2EEImage",
             self._image_params(
@@ -378,7 +396,7 @@ class BridgeActions:
         filename: str,
         caption: str,
         reply_to_id: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Chuẩn bị tên tệp và ảnh cho tin thường.
         params: dict[str, Any] = {
             "threadId": _validate_thread_id(thread_id),
             "data": _encode_media_bytes(data),
@@ -396,7 +414,7 @@ class BridgeActions:
         filename: str = "image.jpg",
         caption: str = "",
         reply_to_id: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi ảnh qua kênh thường và chờ kết quả.
         return self._call_blocking(
             "sendImage",
             self._regular_image_params(thread_id, data, filename, caption, reply_to_id),
@@ -409,7 +427,7 @@ class BridgeActions:
         filename: str = "image.jpg",
         caption: str = "",
         reply_to_id: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi ảnh kèm chú thích qua kênh thường.
         return await self._call(
             "sendImage",
             self._regular_image_params(thread_id, data, filename, caption, reply_to_id),
@@ -423,7 +441,7 @@ class BridgeActions:
         mime_type: str,
         caption: str,
         reply_to_id: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Đóng gói tệp và kiểu MIME cho kênh thường.
         params: dict[str, Any] = {
             "threadId": _validate_thread_id(thread_id),
             "data": _encode_media_bytes(data),
@@ -443,7 +461,7 @@ class BridgeActions:
         mime_type: str = "application/octet-stream",
         caption: str = "",
         reply_to_id: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tệp qua kênh thường và chờ kết quả.
         return self._call_blocking(
             "sendFile",
             self._regular_file_params(
@@ -459,7 +477,7 @@ class BridgeActions:
         mime_type: str = "application/octet-stream",
         caption: str = "",
         reply_to_id: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tệp kèm chú thích qua kênh thường.
         return await self._call(
             "sendFile",
             self._regular_file_params(
@@ -475,7 +493,7 @@ class BridgeActions:
         mime_type: str,
         reply_to_id: str,
         reply_to_sender_jid: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Kiểm tra tên tệp và đóng gói tài liệu E2EE.
         return {
             "chatJid": normalize_chat_jid(chat_jid),
             "data": _encode_media_bytes(data),
@@ -493,7 +511,7 @@ class BridgeActions:
         mime_type: str = "application/octet-stream",
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tài liệu qua E2EE và chờ kết quả.
         return self._call_blocking(
             "sendE2EEDocument",
             self._e2ee_document_params(
@@ -514,7 +532,7 @@ class BridgeActions:
         mime_type: str = "application/octet-stream",
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi tài liệu kèm tên và kiểu MIME qua E2EE.
         return await self._call(
             "sendE2EEDocument",
             self._e2ee_document_params(
@@ -538,7 +556,7 @@ class BridgeActions:
         duration: int,
         reply_to_id: str,
         reply_to_sender_jid: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Đóng gói video E2EE kèm kích thước và thời lượng.
         return {
             "chatJid": normalize_chat_jid(chat_jid),
             "data": _encode_media_bytes(data),
@@ -562,7 +580,7 @@ class BridgeActions:
         duration: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi video qua E2EE và chờ kết quả.
         return self._call_blocking(
             "sendE2EEVideo",
             self._e2ee_video_params(
@@ -589,7 +607,7 @@ class BridgeActions:
         duration: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi video E2EE kèm thời lượng và kích thước.
         return await self._call(
             "sendE2EEVideo",
             self._e2ee_video_params(
@@ -614,7 +632,7 @@ class BridgeActions:
         height: int,
         reply_to_id: str,
         reply_to_sender_jid: str,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Chuẩn bị dữ liệu và kích thước nhãn dán E2EE.
         return {
             "chatJid": normalize_chat_jid(chat_jid),
             "data": _encode_media_bytes(data),
@@ -634,7 +652,7 @@ class BridgeActions:
         height: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi nhãn dán qua E2EE và chờ kết quả.
         return self._call_blocking(
             "sendE2EESticker",
             self._e2ee_sticker_params(
@@ -657,7 +675,7 @@ class BridgeActions:
         height: int = 0,
         reply_to_id: str = "",
         reply_to_sender_jid: str = "",
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gửi nhãn dán qua E2EE theo JID cuộc trò chuyện.
         return await self._call(
             "sendE2EESticker",
             self._e2ee_sticker_params(
@@ -671,11 +689,11 @@ class BridgeActions:
             ),
         )
 
-    def download_media_blocking(self, url: str) -> bytes:
+    def download_media_blocking(self, url: str) -> bytes:  # Tải tệp và giải mã Base64.
         result = self._call_blocking("downloadMedia", {"url": url})
         return base64.b64decode(result["data"], validate=True)
 
-    async def download_media(self, url: str) -> bytes:
+    async def download_media(self, url: str) -> bytes:  # Tải tệp từ URL về dạng byte.
         result = await self._call("downloadMedia", {"url": url})
         return base64.b64decode(result["data"], validate=True)
 
@@ -688,7 +706,7 @@ class BridgeActions:
         media_type: str,
         mime_type: str,
         file_size: int,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Gom đường dẫn, khóa và mã băm để tải tệp E2EE.
         return {
             "directPath": direct_path,
             "mediaKey": media_key,
@@ -700,7 +718,9 @@ class BridgeActions:
         }
 
     @staticmethod
-    def _decode_media_result(result: dict[str, Any]) -> dict[str, Any]:
+    def _decode_media_result(
+        result: dict[str, Any],
+    ) -> dict[str, Any]:  # Giải mã dữ liệu Base64 trong kết quả tải.
         if isinstance(result.get("data"), str):
             result = dict(result)
             result["data"] = base64.b64decode(result["data"], validate=True)
@@ -715,7 +735,7 @@ class BridgeActions:
         media_type: str,
         mime_type: str,
         file_size: int,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Chờ tải tệp E2EE rồi giải mã dữ liệu Base64.
         result = self._call_blocking(
             "downloadE2EEMedia",
             self._download_e2ee_params(
@@ -739,7 +759,7 @@ class BridgeActions:
         media_type: str,
         mime_type: str,
         file_size: int,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any]:  # Tải tệp E2EE và giữ lại thông tin đi kèm.
         result = await self._call(
             "downloadE2EEMedia",
             self._download_e2ee_params(

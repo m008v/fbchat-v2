@@ -39,7 +39,7 @@ def _build_form(
     threadID: str | int,
     idUser: str | int,
     newNickname: str,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Ghép biệt danh với thành viên và nhóm.
     data_form = formAll(dataFB, requireGraphql=False)
     data_form.update(
         {
@@ -51,7 +51,9 @@ def _build_form(
     return data_form
 
 
-def _parse_result(payload: dict[str, Any]) -> dict[str, str]:
+def _parse_result(
+    payload: dict[str, Any],
+) -> dict[str, str]:  # Đọc kết quả đổi biệt danh thành viên.
     failure = messaging_failure(payload)
     if failure is None:
         return formatResults("success", "Thay đổi biệt danh thành công.")
@@ -72,7 +74,7 @@ async def func(
     NewNickname: str,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, str]:
+) -> dict[str, str]:  # Đổi biệt danh trong cuộc trò chuyện.
     payload = await post_form_json_async(
         _URL,
         _build_form(dataFB, threadID, idUser, NewNickname),

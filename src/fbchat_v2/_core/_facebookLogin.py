@@ -53,7 +53,7 @@ Last Update: 10/06/2026
 """
 
 
-def jsonResults(dataJson, statusLogin, listExportCookies=None):
+def jsonResults(dataJson, statusLogin, listExportCookies=None):  # Gói kết quả xác thực.
     payload = dataJson if isinstance(dataJson, dict) else {}
     cookies = listExportCookies or []
 
@@ -78,11 +78,11 @@ def jsonResults(dataJson, statusLogin, listExportCookies=None):
     }
 
 
-def randStr(length):
+def randStr(length):  # Tạo chuỗi ngẫu nhiên gồm chữ thường và số.
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=length))
 
 
-def _load_dotenv_file_once():
+def _load_dotenv_file_once():  # Đọc .env một lần, giữ các biến đã đặt.
     """Load `.env` nhẹ nhàng, không cần thêm dependency python-dotenv."""
     global _DOTENV_LOADED
     if _DOTENV_LOADED:
@@ -110,7 +110,7 @@ def _load_dotenv_file_once():
         return
 
 
-def _get_config_value(*names, default=""):
+def _get_config_value(*names, default=""):  # Lấy biến môi trường đầu tiên có giá trị.
     _load_dotenv_file_once()
     for name in names:
         value = os.environ.get(name)
@@ -119,7 +119,7 @@ def _get_config_value(*names, default=""):
     return default
 
 
-def _build_cookie_export(session_cookies):
+def _build_cookie_export(session_cookies):  # Kiểm tra và định dạng cookie để xuất.
     if not isinstance(session_cookies, list):
         return []
     values = {}
@@ -143,7 +143,9 @@ def _build_cookie_export(session_cookies):
     return [f"{name}={value}; " for name, value in values.items()]
 
 
-def _extract_error_payload(payload, fallback_message, *, status_code=None):
+def _extract_error_payload(
+    payload, fallback_message, *, status_code=None
+):  # Lọc mã lỗi và dữ liệu xác thực hai bước.
     if not isinstance(payload, dict):
         payload = {}
     # Không ghép mã lỗi ở ngoài với metadata của một lỗi lồng bên trong.
@@ -168,7 +170,7 @@ def _extract_error_payload(payload, fallback_message, *, status_code=None):
     }
 
 
-def _parse_login_response(response: httpx.Response) -> dict:
+def _parse_login_response(response: httpx.Response) -> dict:  # Kiểm tra lỗi đăng nhập.
     try:
         payload = response.json()
     except (ValueError, RecursionError):
@@ -201,7 +203,7 @@ def _parse_login_response(response: httpx.Response) -> dict:
     return payload
 
 
-def _login_result(payload):
+def _login_result(payload):  # Kiểm tra token và cookie trước khi trả phiên.
     if payload.get("error") is not None:
         return jsonResults(payload, 0)
     if not isinstance(payload.get("access_token", ""), str):
@@ -214,7 +216,7 @@ def _login_result(payload):
     return jsonResults(payload, 1, cookies)
 
 
-def _two_factor_subcode(error):
+def _two_factor_subcode(error):  # Nhận diện mã lỗi yêu cầu xác thực hai bước.
     if not isinstance(error, dict) or error.get("allow_2fa") is False:
         return None
     subcode = error.get("error_subcode")
@@ -223,12 +225,12 @@ def _two_factor_subcode(error):
     return None
 
 
-def _allow_2fa_fallback(payload):
+def _allow_2fa_fallback(payload):  # Kiểm tra quyền thử lại bước 2FA.
     error = payload.get("error")
     return isinstance(error, dict) and error.get("allow_2fa") is True
 
 
-def _login_request(url, data, headers, proxies) -> dict:
+def _login_request(url, data, headers, proxies) -> dict:  # Lập yêu cầu đăng nhập.
     return {
         "url": url,
         "data": data,
@@ -238,7 +240,7 @@ def _login_request(url, data, headers, proxies) -> dict:
     }
 
 
-def _post_json(url, data, headers, proxies):
+def _post_json(url, data, headers, proxies):  # Gửi POST và đọc JSON đăng nhập.
     try:
         return _parse_login_response(
             post_blocking(_login_request(url, data, headers, proxies))
@@ -249,7 +251,7 @@ def _post_json(url, data, headers, proxies):
         }
 
 
-async def _post_json_async(url, data, headers, proxies):
+async def _post_json_async(url, data, headers, proxies):  # Gửi POST và chờ JSON trả về.
     try:
         return _parse_login_response(
             await post_async(_login_request(url, data, headers, proxies))
@@ -260,7 +262,9 @@ async def _post_json_async(url, data, headers, proxies):
         }
 
 
-def _error_result(title, description, *, error_code=-1, error_subcode=None):
+def _error_result(
+    title, description, *, error_code=-1, error_subcode=None
+):  # Tạo kết quả đăng nhập thất bại.
     return {
         "error": {
             "title": title,
@@ -272,7 +276,9 @@ def _error_result(title, description, *, error_code=-1, error_subcode=None):
     }
 
 
-def _two_factor_input_error(user_id, first_factor, token, subcode):
+def _two_factor_input_error(
+    user_id, first_factor, token, subcode
+):  # Báo thiếu OTP hoặc dữ liệu xác thực.
     if not user_id or not first_factor:
         return _error_result(
             "Missing 2FA metadata",
@@ -290,7 +296,7 @@ def _two_factor_input_error(user_id, first_factor, token, subcode):
     return None
 
 
-def _validate_2fa_key(key2Fa):
+def _validate_2fa_key(key2Fa):  # Phân biệt mã OTP với khóa tạo mã.
     """Validate và chuẩn hoá 2FA key. Trả về (token_str, is_direct_otp) hoặc ("", False) nếu rỗng."""
     if key2Fa is None:
         return "", False
@@ -302,7 +308,7 @@ def _validate_2fa_key(key2Fa):
     return token, False
 
 
-def _get_token_2fa_local(key2Fa):
+def _get_token_2fa_local(key2Fa):  # Dùng OTP có sẵn hoặc tạo mã trên máy.
     """Tạo OTP ngay trên máy; không gửi TOTP secret cho dịch vụ bên thứ ba."""
     token, is_direct = _validate_2fa_key(key2Fa)
     normalized_secret = token.replace("-", "").upper()
@@ -316,13 +322,15 @@ def _get_token_2fa_local(key2Fa):
         ) from None
 
 
-async def GetToken2FA(key2Fa):
+async def GetToken2FA(key2Fa):  # Lấy OTP cục bộ qua API bất đồng bộ.
     """Biến thể async giữ cùng API; việc tính TOTP là CPU cục bộ và rất nhẹ."""
     return _get_token_2fa_local(key2Fa)
 
 
 class loginFacebook:
-    def __init__(self, username, password, AuthenticationGoogleCode=None, proxies=None):
+    def __init__(
+        self, username, password, AuthenticationGoogleCode=None, proxies=None
+    ):  # Chuẩn bị thiết bị và thông tin đăng nhập.
 
         self.deviceID = self.adID = self.secureFamilyDeviceID = (
             f"{randStr(8)}-{randStr(4)}-{randStr(4)}-{randStr(4)}-{randStr(12)}"
@@ -346,7 +354,7 @@ class loginFacebook:
                - Vietnamese: Nếu bạn không thiết lập xác thực hai yếu tố, bạn có thể bỏ qua nó.
           """
 
-    def _headers(self):
+    def _headers(self):  # Tạo header cho yêu cầu xác thực.
         return {
             "Host": "b-graph.facebook.com",
             "Content-Type": "application/x-www-form-urlencoded",
@@ -359,7 +367,7 @@ class loginFacebook:
             "X-Fb-Server-Cluster": "True",
         }
 
-    def _base_form(self, password, credentials_type, try_num):
+    def _base_form(self, password, credentials_type, try_num):  # Tạo mẫu xác thực.
         data = {
             "adid": self.adID,
             "format": "json",
@@ -396,15 +404,15 @@ class loginFacebook:
             data["sim_serials"] = "[]"
         return data
 
-    def _login(self, data_form):
+    def _login(self, data_form):  # Gửi biểu mẫu đăng nhập đồng bộ.
         return _post_json(FB_AUTH_URL, data_form, self._headers(), self.proxies)
 
-    async def _login_async(self, data_form):
+    async def _login_async(self, data_form):  # Gửi biểu mẫu đăng nhập bất đồng bộ.
         return await _post_json_async(
             FB_AUTH_URL, data_form, self._headers(), self.proxies
         )
 
-    def _extract_two_factor_metadata(self, error):
+    def _extract_two_factor_metadata(self, error):  # Lấy UID và mã xác thực bước đầu.
         error_data = error.get("error_data", {}) if isinstance(error, dict) else {}
         if isinstance(error_data, str):
             try:
@@ -434,7 +442,7 @@ class loginFacebook:
 
     def _build_two_factor_form(
         self, token_2fa, user_id, first_factor, try_num, password_value=None
-    ):
+    ):  # Điền UID, OTP và mã xác thực bước đầu.
         data_form_2fa = self._base_form(
             password_value if password_value is not None else token_2fa,
             "two_factor",
@@ -447,7 +455,7 @@ class loginFacebook:
 
     def _run_two_factor(
         self, token_2fa, user_id, first_factor, try_num, password_value=None
-    ):
+    ):  # Gửi yêu cầu 2FA đồng bộ.
         return self._login(
             self._build_two_factor_form(
                 token_2fa, user_id, first_factor, try_num, password_value
@@ -456,14 +464,14 @@ class loginFacebook:
 
     async def _run_two_factor_async(
         self, token_2fa, user_id, first_factor, try_num, password_value=None
-    ):
+    ):  # Gửi yêu cầu 2FA bất đồng bộ.
         return await self._login_async(
             self._build_two_factor_form(
                 token_2fa, user_id, first_factor, try_num, password_value
             )
         )
 
-    def main_blocking(self):
+    def main_blocking(self):  # Đăng nhập đồng bộ, dùng 2FA khi cần.
         data_form = self._base_form(self.passwordFacebook, "password", 1)
         dataJson = self._login(data_form)
         error = dataJson.get("error")
@@ -501,7 +509,9 @@ class loginFacebook:
                     )
         return _login_result(response)
 
-    async def main(self, *, otp_prompt: Callable[[], str] | None = None):
+    async def main(
+        self, *, otp_prompt: Callable[[], str] | None = None
+    ):  # Đăng nhập, cho phép hỏi OTP khi cần.
         """Đăng nhập async, có thể hỏi mã OTP khi nhận challenge hợp lệ."""
         data_form = self._base_form(self.passwordFacebook, "password", 1)
         dataJson = await self._login_async(data_form)

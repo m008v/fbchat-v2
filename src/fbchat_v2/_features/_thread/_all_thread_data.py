@@ -42,7 +42,9 @@ GRAPHQLBATCH_RETRIES = 2
 _URL = "https://www.facebook.com/api/graphqlbatch/"
 
 
-def _parse_graphqlbatch_response(text: str) -> dict[str, Any]:
+def _parse_graphqlbatch_response(
+    text: str,
+) -> dict[str, Any]:  # Đọc kết quả o0 và loại cả lô nếu có lỗi.
     """Đọc chuỗi nhiều JSON object mà GraphQL batch trả về."""
     if not isinstance(text, str):
         raise ValueError("Phản hồi GraphQL batch không hợp lệ.")
@@ -84,7 +86,7 @@ def _parse_graphqlbatch_response(text: str) -> dict[str, Any]:
     return batch
 
 
-def _message_threads(batch: dict[str, Any]) -> dict[str, Any]:
+def _message_threads(batch: dict[str, Any]) -> dict[str, Any]:  # Lấy dữ liệu hội thoại.
     data = batch["o0"].get("data")
     viewer = data.get("viewer") if isinstance(data, dict) else None
     threads = viewer.get("message_threads") if isinstance(viewer, dict) else None
@@ -93,7 +95,7 @@ def _message_threads(batch: dict[str, Any]) -> dict[str, Any]:
     return threads
 
 
-def _read_sequence(message_threads: dict[str, Any]) -> int:
+def _read_sequence(message_threads: dict[str, Any]) -> int:  # Đọc mốc đồng bộ không âm.
     try:
         seq_id = int(str(message_threads.get("sync_sequence_id")).strip())
     except (TypeError, ValueError):
@@ -103,7 +105,9 @@ def _read_sequence(message_threads: dict[str, Any]) -> int:
     return seq_id
 
 
-def _iter_threads(nodes: object) -> Iterator[tuple[str, dict[str, Any]]]:
+def _iter_threads(
+    nodes: object,
+) -> Iterator[tuple[str, dict[str, Any]]]:  # Duyệt các cuộc trò chuyện có ID hợp lệ.
     if not isinstance(nodes, list):
         return
     for thread in nodes:
@@ -117,11 +121,11 @@ def _iter_threads(nodes: object) -> Iterator[tuple[str, dict[str, Any]]]:
             yield str(thread_id), thread
 
 
-def _string_or_none(value: object) -> str | None:
+def _string_or_none(value: object) -> str | None:  # Chỉ giữ giá trị kiểu chuỗi.
     return value if isinstance(value, str) else None
 
 
-def _thread_list(nodes: object) -> dict[str, Any]:
+def _thread_list(nodes: object) -> dict[str, Any]:  # Giữ ID và tên nhóm cùng thứ tự.
     thread_ids: list[str] = []
     thread_names: list[str | None] = []
     for thread_id, thread in _iter_threads(nodes):
@@ -134,7 +138,7 @@ def _thread_list(nodes: object) -> dict[str, Any]:
     }
 
 
-def _build_form(dataFB: dict[str, Any]) -> dict[str, Any]:
+def _build_form(dataFB: dict[str, Any]) -> dict[str, Any]:  # Lấy tối đa 50 hội thoại.
     data_form = formAll(dataFB, requireGraphql=False)
     data_form["queries"] = json.dumps(
         {
@@ -154,7 +158,7 @@ def _build_form(dataFB: dict[str, Any]) -> dict[str, Any]:
     return data_form
 
 
-def _request_args(dataFB: dict[str, Any]) -> dict[str, Any]:
+def _request_args(dataFB: dict[str, Any]) -> dict[str, Any]:  # Tạo yêu cầu chỉ đọc.
     args = mainRequests(_URL, _build_form(dataFB), dataFB["cookieFacebook"])
     args["_read_only"] = True  # GraphQL batch này chỉ đọc danh sách thread.
     return args
@@ -162,7 +166,7 @@ def _request_args(dataFB: dict[str, Any]) -> dict[str, Any]:
 
 def _post_graphqlbatch(
     dataFB: dict[str, Any], client: httpx.Client | None = None
-) -> httpx.Response:
+) -> httpx.Response:  # Đọc hộp thư đồng bộ, thử lại khi lỗi mạng.
     last_error: httpx.HTTPError | None = None
     for attempt in range(GRAPHQLBATCH_RETRIES + 1):
         try:
@@ -179,7 +183,7 @@ def _post_graphqlbatch(
 
 async def _post_graphqlbatch_async(
     dataFB: dict[str, Any], client: httpx.AsyncClient | None = None
-) -> httpx.Response:
+) -> httpx.Response:  # Đọc hộp thư bất đồng bộ, thử lại khi lỗi mạng.
     last_error: httpx.HTTPError | None = None
     for attempt in range(GRAPHQLBATCH_RETRIES + 1):
         try:
@@ -195,7 +199,9 @@ async def _post_graphqlbatch_async(
     raise last_error
 
 
-def _build_result(response: httpx.Response, elapsed: float) -> dict[str, Any]:
+def _build_result(
+    response: httpx.Response, elapsed: float
+) -> dict[str, Any]:  # Gộp hội thoại, mốc đồng bộ và thời gian tải.
     parsed_batch = _parse_graphqlbatch_response(response.text)
     message_threads = _message_threads(parsed_batch)
     last_seq_id = _read_sequence(message_threads)
@@ -209,7 +215,7 @@ def _build_result(response: httpx.Response, elapsed: float) -> dict[str, Any]:
 
 def func_blocking(
     dataFB: dict[str, Any], *, client: httpx.Client | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tải hộp thư trên luồng hiện tại.
     """Blocking entrypoint dùng chung request builder và response parser."""
     started = time.perf_counter()
     response = _post_graphqlbatch(dataFB, client)
@@ -218,21 +224,21 @@ def func_blocking(
 
 async def func(
     dataFB: dict[str, Any], *, client: httpx.AsyncClient | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tải danh sách hội thoại và mốc đồng bộ.
     started = time.perf_counter()
     response = await _post_graphqlbatch_async(dataFB, client)
     return _build_result(response, time.perf_counter() - started)
 
 
-def _as_dict(value: object) -> dict[str, Any]:
+def _as_dict(value: object) -> dict[str, Any]:  # Dùng dict rỗng nếu giá trị sai kiểu.
     return value if isinstance(value, dict) else {}
 
 
-def _as_list(value: object) -> list[Any]:
+def _as_list(value: object) -> list[Any]:  # Dùng danh sách rỗng nếu giá trị sai kiểu.
     return value if isinstance(value, list) else []
 
 
-def _avatar_url(value: object) -> str | None:
+def _avatar_url(value: object) -> str | None:  # Lọc URL ảnh lỗi, giữ nguyên chữ ký CDN.
     """Kiểm tra cú pháp, giữ nguyên URL và chữ ký của CDN khi xuất."""
     if not isinstance(value, str) or not value.isprintable():
         return None
@@ -272,7 +278,7 @@ def _avatar_url(value: object) -> str | None:
     return value
 
 
-def _record_id(record: object) -> str | None:
+def _record_id(record: object) -> str | None:  # Lấy ID bản ghi ở dạng chuỗi không rỗng.
     value = _as_dict(record).get("id")
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
@@ -280,7 +286,9 @@ def _record_id(record: object) -> str | None:
     return identifier if identifier.strip() else None
 
 
-def _features_blocking(dataGet: str, threadID: str | int, commandUse: str) -> Any:
+def _features_blocking(
+    dataGet: str, threadID: str | int, commandUse: str
+) -> Any:  # Tra thông tin nhóm và thành viên từ dữ liệu đã tải.
     try:
         batch = _parse_graphqlbatch_response(dataGet)
         nodes = _message_threads(batch)["nodes"]
@@ -356,6 +364,8 @@ def _features_blocking(dataGet: str, threadID: str | int, commandUse: str) -> An
     return {"error": f"Lệnh không được hỗ trợ: {commandUse}"}
 
 
-async def features(dataGet: str, threadID: str | int, commandUse: str) -> Any:
+async def features(
+    dataGet: str, threadID: str | int, commandUse: str
+) -> Any:  # Đọc dữ liệu nhóm trong bộ nhớ theo lệnh.
     """API đồng nhất cho workflow async; bước này chỉ xử lý dữ liệu trong bộ nhớ."""
     return _features_blocking(dataGet, threadID, commandUse)

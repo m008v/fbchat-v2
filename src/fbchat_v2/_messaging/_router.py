@@ -47,7 +47,7 @@ ErrorHandler = Callable[["BotContext", BaseException], Awaitable[None]]
 
 def parse_command(
     text: str, *, prefix: str = "/"
-) -> tuple[str, tuple[str, ...], str] | None:
+) -> tuple[str, tuple[str, ...], str] | None:  # Tách lệnh và giữ cả chuỗi đối số gốc.
     """Tách `(command, args, raw_args)` từ chuỗi tin nhắn theo tiền tố lệnh."""
     if not text or not prefix:
         return None
@@ -73,7 +73,7 @@ class _Route:
     command_prefix: str | None = None
 
 
-def _validate_command_name(name: str, prefix: str) -> str:
+def _validate_command_name(name: str, prefix: str) -> str:  # Chuẩn hóa tên lệnh.
     if not isinstance(name, str):
         raise ValueError("Tên lệnh phải là chuỗi.")
     clean = name.strip()
@@ -91,7 +91,7 @@ def _validate_command_name(name: str, prefix: str) -> str:
     return clean
 
 
-def _validate_prefix(prefix: str) -> str:
+def _validate_prefix(prefix: str) -> str:  # Kiểm tra ký tự và độ dài tiền tố.
     if (
         not isinstance(prefix, str)
         or not prefix
@@ -105,22 +105,24 @@ def _validate_prefix(prefix: str) -> str:
 class BotRouter:
     """Bộ định tuyến nhiều handler, command, middleware và sub-router."""
 
-    def __init__(self) -> None:
+    def __init__(self) -> None:  # Tạo router chưa có bộ xử lý sự kiện.
         self._routes: list[_Route] = []
         self._middlewares: list[Middleware] = []
         self._children: list[BotRouter] = []
         self._error_handler: ErrorHandler | None = None
 
     @property
-    def has_handlers(self) -> bool:
+    def has_handlers(self) -> bool:  # Kiểm tra cả router con khi tìm handler.
         return bool(self._routes) or any(child.has_handlers for child in self._children)
 
-    def _contains_router(self, candidate: BotRouter) -> bool:
+    def _contains_router(self, candidate: BotRouter) -> bool:  # Tìm router trong cây.
         if candidate is self:
             return True
         return any(child._contains_router(candidate) for child in self._children)
 
-    def include_router(self, router: BotRouter) -> BotRouter:
+    def include_router(
+        self, router: BotRouter
+    ) -> BotRouter:  # Gắn router con và chặn tham chiếu vòng.
         """Gắn một sub-router vào router hiện tại, chống vòng lặp tham chiếu."""
         if not isinstance(router, BotRouter):
             raise TypeError("router phải là thể hiện của BotRouter.")
@@ -130,12 +132,12 @@ class BotRouter:
             self._children.append(router)
         return router
 
-    def use(self, middleware: Middleware) -> Middleware:
+    def use(self, middleware: Middleware) -> Middleware:  # Đăng ký thêm middleware.
         """Đăng ký middleware chạy quanh mọi handler khớp thuộc router này."""
         self._middlewares.append(middleware)
         return middleware
 
-    def on_error(self, handler: ErrorHandler) -> ErrorHandler:
+    def on_error(self, handler: ErrorHandler) -> ErrorHandler:  # Gắn hàm báo lỗi.
         """Đăng ký callback xử lý ngoại lệ từ handler hoặc middleware."""
         self._error_handler = handler
         return handler
@@ -146,12 +148,12 @@ class BotRouter:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Lọc sự kiện khi gắn handler.
         if kind not in _EVENT_KINDS:
             raise ValueError(f"Loại sự kiện không hợp lệ: {kind!r}.")
         predicate = when if when is not None else (lambda _: True)
 
-        def decorator(handler: EventHandler) -> EventHandler:
+        def decorator(handler: EventHandler) -> EventHandler:  # Gắn handler với bộ lọc.
             self._routes.append(_Route(kind, predicate, handler, stop_on_match))
             return handler
 
@@ -168,7 +170,7 @@ class BotRouter:
         allowed_senders: Iterable[str | int] | None = None,
         when: Predicate | None = None,
         stop_on_match: bool = True,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Lọc lệnh theo kênh và người gửi.
         if e2ee_only and regular_only:
             raise ValueError("Không thể bật đồng thời e2ee_only và regular_only.")
         clean_prefix = _validate_prefix(prefix)
@@ -181,7 +183,7 @@ class BotRouter:
             else None
         )
 
-        def matches(event: BotEvent) -> bool:
+        def matches(event: BotEvent) -> bool:  # Xét lệnh, người gửi và hội thoại.
             if e2ee_only and not event.e2ee:
                 return False
             if regular_only and event.e2ee:
@@ -193,7 +195,7 @@ class BotRouter:
                 return False
             return True if when is None else when(event)
 
-        def decorator(handler: EventHandler) -> EventHandler:
+        def decorator(handler: EventHandler) -> EventHandler:  # Gắn hàm xử lý lệnh.
             self._routes.append(
                 _Route(
                     "message",
@@ -213,7 +215,7 @@ class BotRouter:
         pattern: str | re.Pattern[str] | None = None,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Lọc tin văn bản theo regex nếu có.
         compiled: re.Pattern[str] | None = None
         if isinstance(pattern, str):
             if len(pattern) > _MAX_PATTERN_LENGTH:
@@ -224,7 +226,7 @@ class BotRouter:
         elif pattern is not None:
             raise TypeError("pattern phải là str, re.Pattern hoặc None.")
 
-        def matches(event: BotEvent) -> bool:
+        def matches(event: BotEvent) -> bool:  # Loại tin trống hoặc không khớp mẫu.
             if not event.has_text:
                 return False
             if compiled is not None and compiled.search(event.text) is None:
@@ -239,10 +241,10 @@ class BotRouter:
         attachment_type: str | None = None,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký nhận tin có tệp đính kèm.
         wanted = attachment_type.strip().lower() if attachment_type else None
 
-        def matches(event: BotEvent) -> bool:
+        def matches(event: BotEvent) -> bool:  # Tìm tệp đúng loại trong tin nhắn.
             if not event.has_attachments:
                 return False
             if wanted is not None and not any(
@@ -259,8 +261,8 @@ class BotRouter:
         emoji: str | None = None,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
-        def matches(event: BotEvent) -> bool:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký handler cảm xúc theo emoji.
+        def matches(event: BotEvent) -> bool:  # Kiểm tra emoji và điều kiện bổ sung.
             if emoji is not None and event.emoji != emoji:
                 return False
             return True if when is None else when(event)
@@ -272,7 +274,7 @@ class BotRouter:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký handler khi tin bị sửa.
         return self.on("edit", when=when, stop_on_match=stop_on_match)
 
     def on_unsend(
@@ -280,7 +282,7 @@ class BotRouter:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký handler khi tin bị thu hồi.
         return self.on("unsend", when=when, stop_on_match=stop_on_match)
 
     def on_typing(
@@ -288,7 +290,7 @@ class BotRouter:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Theo dõi thay đổi trạng thái gõ.
         return self.on("typing", when=when, stop_on_match=stop_on_match)
 
     def on_read_receipt(
@@ -296,7 +298,7 @@ class BotRouter:
         *,
         when: Predicate | None = None,
         stop_on_match: bool = False,
-    ) -> Callable[[EventHandler], EventHandler]:
+    ) -> Callable[[EventHandler], EventHandler]:  # Đăng ký nhận xác nhận đã đọc.
         return self.on("read_receipt", when=when, stop_on_match=stop_on_match)
 
     async def dispatch(
@@ -307,7 +309,7 @@ class BotRouter:
         _outer_middlewares: tuple[Middleware, ...] = (),
         _outer_error_handler: ErrorHandler | None = None,
         _handled_commands: set[bytes] | None = None,
-    ) -> int:
+    ) -> int:  # Phân phối sự kiện và đếm các route khớp.
         """Phân phối event qua các route khớp và trả về số route đã chạy."""
         matched, _ = await self._dispatch_internal(
             event,
@@ -326,7 +328,7 @@ class BotRouter:
         outer_middlewares: tuple[Middleware, ...],
         outer_error_handler: ErrorHandler | None,
         handled_commands: set[bytes] | None,
-    ) -> tuple[int, bool]:
+    ) -> tuple[int, bool]:  # Duyệt cây router và truyền tín hiệu dừng.
         middlewares = outer_middlewares + tuple(self._middlewares)
         error_handler = (
             self._error_handler
@@ -386,7 +388,7 @@ class BotRouter:
         middlewares: tuple[Middleware, ...],
         error_handler: ErrorHandler | None,
         handled_commands: set[bytes] | None,
-    ) -> None:
+    ) -> None:  # Chạy chuỗi middleware và bỏ qua lệnh trùng.
         key = None
         if handled_commands is not None and ctx.command:
             key = hashlib.sha256(
@@ -395,7 +397,7 @@ class BotRouter:
             if key in handled_commands:
                 return
 
-        async def terminal() -> None:
+        async def terminal() -> None:  # Ghi nhận lệnh rồi gọi handler.
             # Chỉ ghi nhận lệnh sau khi predicate và middleware cho phép chạy.
             if handled_commands is not None and key is not None:
                 handled_commands.add(key)
@@ -409,10 +411,10 @@ class BotRouter:
             async def wrapped(
                 mw: Middleware = current_mw,
                 nxt: NextCallable = downstream,
-            ) -> None:
+            ) -> None:  # Gắn middleware với bước kế tiếp.
                 called = False
 
-                async def guarded_next() -> None:
+                async def guarded_next() -> None:  # Chặn lần gọi next() thứ hai.
                     nonlocal called
                     if called:
                         raise RuntimeError(
@@ -433,7 +435,7 @@ class BotRouter:
     @staticmethod
     async def _report_error(
         ctx: BotContext, exc: Exception, error_handler: ErrorHandler | None
-    ) -> None:
+    ) -> None:  # Chuyển lỗi cho callback hoặc ghi cảnh báo.
         if error_handler is not None:
             try:
                 await error_handler(ctx, exc)

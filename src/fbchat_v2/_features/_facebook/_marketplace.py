@@ -62,14 +62,18 @@ _CATEGORY_IDS = {
 }
 
 
-def _error_message(payload: dict[str, Any], fallback: str) -> str:
+def _error_message(
+    payload: dict[str, Any], fallback: str
+) -> str:  # Lấy lỗi đầu tiên hoặc thông báo mặc định.
     errors = payload.get("errors") or []
     if errors and isinstance(errors[0], dict) and errors[0].get("message"):
         return str(errors[0]["message"])
     return fallback
 
 
-def _validate_location(location: dict[str, Any]) -> tuple[float, float]:
+def _validate_location(
+    location: dict[str, Any],
+) -> tuple[float, float]:  # Kiểm tra kinh độ và vĩ độ của người bán.
     try:
         latitude = float(location["latitude"])
         longitude = float(location["longitude"])
@@ -93,7 +97,7 @@ def _build_create_form(
     typeItem: str,
     photoIDList: list[str | int],
     locationSeller: dict[str, Any],
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Kiểm tra sản phẩm và tạo yêu cầu đăng bán.
     if typeItem not in _CATEGORY_IDS:
         raise ValueError(
             f"Danh mục không hợp lệ: {typeItem}. Hỗ trợ: {', '.join(sorted(_CATEGORY_IDS))}."
@@ -188,7 +192,9 @@ def _build_create_form(
     return data_form
 
 
-def _parse_create_result(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_create_result(
+    payload: dict[str, Any],
+) -> dict[str, Any]:  # Lấy ID và URL của tin vừa đăng.
     node, message = mutation_node(payload, "marketplace_listing_create")
     listing = node.get("listing")
     story = listing.get("story") if isinstance(listing, dict) else None
@@ -208,7 +214,7 @@ def _parse_create_result(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _build_detail_form(
     dataFB: dict[str, Any], idProductItem: str | int
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tạo truy vấn chi tiết sản phẩm theo ID.
     if not str(idProductItem).strip():
         raise ValueError("ID sản phẩm không được để trống.")
     data_form = formAll(dataFB, "MarketplacePDPContainerQuery", _DETAIL_DOC_ID)
@@ -229,7 +235,9 @@ def _build_detail_form(
     return data_form
 
 
-def _parse_detail_result(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_detail_result(
+    payload: dict[str, Any],
+) -> dict[str, Any]:  # Đọc thông tin sản phẩm, giá và người bán.
     try:
         page = payload["data"]["viewer"]["marketplace_product_details_page"]
         renderable = page["marketplace_listing_renderable_target"]
@@ -275,7 +283,7 @@ async def createItem(
     locationSeller: dict[str, Any],
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đăng tin bán hàng lên Marketplace.
     payload = await post_form_json_async(
         _URL,
         _build_create_form(
@@ -301,7 +309,7 @@ def _getInformationProductItemMarketPlace_blocking(
     idProductItem: str | int,
     *,
     client: httpx.Client | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tra sản phẩm bằng yêu cầu đồng bộ.
     payload = post_form_json(
         _URL,
         _build_detail_form(dataFB, idProductItem),
@@ -316,7 +324,7 @@ async def getInformationProductItemMarketPlace(
     idProductItem: str | int,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Lấy chi tiết sản phẩm trên Marketplace.
     payload = await post_form_json_async(
         _URL,
         _build_detail_form(dataFB, idProductItem),

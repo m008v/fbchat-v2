@@ -30,7 +30,7 @@ from fbchat_v2._core._utils import formAll, mainRequests, send_request_async
 _URL = "https://www.facebook.com/api/graphqlbatch/"
 
 
-def _build_request(dataFB: dict[str, Any]) -> dict[str, Any]:
+def _build_request(dataFB: dict[str, Any]) -> dict[str, Any]:  # Truy vấn hộp thư chờ.
     data_form = formAll(dataFB, requireGraphql=False)
     data_form["queries"] = json.dumps(
         {
@@ -50,7 +50,7 @@ def _build_request(dataFB: dict[str, Any]) -> dict[str, Any]:
     return mainRequests(_URL, data_form, dataFB["cookieFacebook"])
 
 
-def _find_batch_root(text: str) -> dict[str, Any] | None:
+def _find_batch_root(text: str) -> dict[str, Any] | None:  # Lấy khối JSON đầu có o0.
     payload = text.strip()
     if payload.startswith("for (;;);"):
         payload = payload[len("for (;;);") :].lstrip()
@@ -70,7 +70,7 @@ def _find_batch_root(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _parse_response(text: str) -> dict[str, Any]:
+def _parse_response(text: str) -> dict[str, Any]:  # Đọc tin cuối mỗi hội thoại chờ.
     root = _find_batch_root(text)
     if root is None:
         return {"error": 1, "messages": "Không thể đọc phản hồi message requests."}
@@ -111,7 +111,7 @@ def _parse_response(text: str) -> dict[str, Any]:
 
 async def func(
     dataFB: dict[str, Any], *, client: httpx.AsyncClient | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đọc danh sách tin nhắn đang chờ.
     response = await send_request_async(_build_request(dataFB), client=client)
     response.raise_for_status()
     return _parse_response(response.text)

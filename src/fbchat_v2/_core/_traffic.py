@@ -42,7 +42,7 @@ class TransportError(RuntimeError):
         *,
         retry_after: float | None = None,
         session_refreshed: bool = False,
-    ) -> None:
+    ) -> None:  # Ghi lý do lỗi, thời gian chờ và trạng thái phiên.
         super().__init__(_MESSAGES[reason])
         self.reason = reason
         self.retry_after = retry_after
@@ -59,7 +59,7 @@ class SendRateLimit:
     account_burst: int = 10
     max_threads: int = 1024
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # Kiểm tra tốc độ và hạn mức gửi.
         for rate in (self.per_thread_rate, self.account_rate):
             if not math.isfinite(rate) or rate <= 0:
                 raise ValueError("Tốc độ gửi phải là số dương hữu hạn.")
@@ -75,12 +75,14 @@ class _Bucket:
     tokens: float
     updated: float
 
-    def available(self, now: float, rate: float, burst: int) -> float:
+    def available(
+        self, now: float, rate: float, burst: int
+    ) -> float:  # Tính số lượt gửi còn lại.
         return min(burst, self.tokens + max(0.0, now - self.updated) * rate)
 
 
 class _AccountTraffic:
-    def __init__(self, limit: SendRateLimit) -> None:
+    def __init__(self, limit: SendRateLimit) -> None:  # Đặt hạn mức gửi của tài khoản.
         self._limit = limit
         self._lock = threading.Lock()
         self._account = _Bucket(limit.account_burst, time.monotonic())
@@ -89,16 +91,16 @@ class _AccountTraffic:
         self._auth_required = False
         self._closed = False
 
-    def close(self) -> None:
+    def close(self) -> None:  # Chặn yêu cầu mới và xóa hạn mức hội thoại.
         with self._lock:
             self._closed = True
             self._threads.clear()
 
-    def require_auth(self) -> None:
+    def require_auth(self) -> None:  # Đánh dấu tài khoản cần xác thực lại.
         with self._lock:
             self._auth_required = True
 
-    def cool_down(self, seconds: float) -> None:
+    def cool_down(self, seconds: float) -> None:  # Tạm ngừng gửi, sau đó cấp một lượt.
         with self._lock:
             self._until = max(self._until, time.monotonic() + seconds)
             # Khi hết cooldown, mở lại với một lượt gửi thay vì cả burst.
@@ -109,7 +111,7 @@ class _AccountTraffic:
         thread_ids: Iterable[str] | None = None,
         *,
         allow_during_cooldown: bool = False,
-    ) -> None:
+    ) -> None:  # Kiểm tra trạng thái trước khi trừ lượt gửi.
         """Bảo vệ request mới. Chỉ trừ token nếu đây là lệnh gửi."""
         with self._lock:
             now = time.monotonic()
@@ -122,7 +124,7 @@ class _AccountTraffic:
             if thread_ids is not None:
                 self._spend(now, set(thread_ids))
 
-    def _spend(self, now: float, thread_ids: set[str]) -> None:
+    def _spend(self, now: float, thread_ids: set[str]) -> None:  # Trừ lượt gửi đã dùng.
         limit = self._limit
         available = self._account.available(
             now, limit.account_rate, limit.account_burst
@@ -172,7 +174,7 @@ class _AccountTraffic:
             )
 
 
-def thread_key(value: object) -> str | None:
+def thread_key(value: object) -> str | None:  # Thống nhất ID giữa HTTP và bridge.
     """Chuẩn hóa ID giữa gửi HTTP và bridge, giới hạn dữ liệu giữ trong RAM."""
     if type(value) is not int and not isinstance(value, str):
         return None
@@ -184,7 +186,7 @@ def thread_key(value: object) -> str | None:
     return key or None
 
 
-def _retry_after(value: str | None) -> float:
+def _retry_after(value: str | None) -> float:  # Đổi Retry-After thành số giây chờ.
     if value:
         value = value.strip()
         if value.isascii() and value.isdecimal():
@@ -218,7 +220,7 @@ _RATE_CODES = {"429", "RATE_LIMITED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS"
 _AUTH_ROUTES = {"login", "login.php", "checkpoint", "two_step_verification"}
 
 
-def _is_auth_route(location: str) -> bool:
+def _is_auth_route(location: str) -> bool:  # Nhận diện đường dẫn xác thực.
     try:
         path = httpx.URL(location.strip()).path
     except httpx.InvalidURL:
@@ -229,7 +231,9 @@ def _is_auth_route(location: str) -> bool:
 class _AuthFormParser(HTMLParser):
     found = False
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:  # Đánh dấu biểu mẫu gửi tới trang xác thực.
         if tag == "form" and any(
             name == "action" and value is not None and _is_auth_route(value)
             for name, value in attrs
@@ -237,7 +241,7 @@ class _AuthFormParser(HTMLParser):
             self.found = True
 
 
-def has_auth_form(response: httpx.Response) -> bool:
+def has_auth_form(response: httpx.Response) -> bool:  # Tìm mẫu xác thực trong HTML.
     # Trang xác thực có thể được trả trực tiếp với HTTP 200.
     body = response.content[: 128 * 1024].removeprefix(b"\xef\xbb\xbf").lstrip()
     if not body.startswith(b"<"):
@@ -251,7 +255,9 @@ def has_auth_form(response: httpx.Response) -> bool:
     return parser.found
 
 
-def _error_fields(payload: object) -> Iterable[Mapping[str, object]]:
+def _error_fields(
+    payload: object,
+) -> Iterable[Mapping[str, object]]:  # Duyệt lỗi ở gốc và các trường lỗi lồng nhau.
     if not isinstance(payload, dict):
         return
     if "error" in payload or "errorSummary" in payload:
@@ -263,7 +269,9 @@ def _error_fields(payload: object) -> Iterable[Mapping[str, object]]:
         yield from (error for error in errors[:32] if isinstance(error, dict))
 
 
-def _error_envelopes(body: bytes, *, graphql_batch: bool) -> Iterable[object]:
+def _error_envelopes(
+    body: bytes, *, graphql_batch: bool
+) -> Iterable[object]:  # Đọc từng khối JSON có thể chứa lỗi.
     text = body.decode("utf-8").strip()
     if not graphql_batch:
         yield json.loads(text)
@@ -281,7 +289,9 @@ def _error_envelopes(body: bytes, *, graphql_batch: bool) -> Iterable[object]:
             index += 1
 
 
-def _structured_signals(response: httpx.Response, *, graphql_batch: bool) -> set[str]:
+def _structured_signals(
+    response: httpx.Response, *, graphql_batch: bool
+) -> set[str]:  # Thu thập dấu hiệu lỗi trong phản hồi JSON.
     # Đọc envelope lỗi, không suy đoán từ nội dung chat hoặc cả trang HTML.
     if len(response.content) > 2 * 1024 * 1024:
         return set()
@@ -299,7 +309,9 @@ def _structured_signals(response: httpx.Response, *, graphql_batch: bool) -> set
     return signals
 
 
-def _field_signals(item: Mapping[str, object]) -> Iterable[str]:
+def _field_signals(
+    item: Mapping[str, object],
+) -> Iterable[str]:  # Đọc mã lỗi và nhận diện lỗi xác thực.
     extensions = item.get("extensions")
     value = extensions.get("code") if isinstance(extensions, dict) else None
     for code in (item.get("error"), item.get("code"), item.get("type"), value):
@@ -323,7 +335,7 @@ def response_signal(
     *,
     graphql_batch: bool = False,
     check_auth_form: bool = False,
-) -> tuple[_Reasons | None, float | None]:
+) -> tuple[_Reasons | None, float | None]:  # Phân loại lỗi phiên và giới hạn lưu lượng.
     if (
         response.status_code == 401
         or (

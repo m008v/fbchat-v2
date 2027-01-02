@@ -16,7 +16,7 @@ from typing import Any
 DEFAULT_MESSAGE_QUEUE_MAXSIZE = 1000
 
 
-def _validate_receive_timeout(timeout: float | None) -> None:
+def _validate_receive_timeout(timeout: float | None) -> None:  # Kiểm tra hạn chờ tin.
     if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
         raise ValueError("'timeout' must be a finite, non-negative number")
 
@@ -30,7 +30,7 @@ class _MessageQueue(queue.Queue[dict[str, Any]]):
         notify: Callable[[], None],
         *,
         clock: Callable[[], float] = time.monotonic,
-    ) -> None:
+    ) -> None:  # Tạo hàng đợi ghi lại thời điểm tin đến.
         super().__init__(maxsize)
         self._arrivals: deque[float] = deque()
         self._notify = notify
@@ -38,18 +38,20 @@ class _MessageQueue(queue.Queue[dict[str, Any]]):
 
     def put(
         self, item: dict[str, Any], block: bool = True, timeout: float | None = None
-    ) -> None:
+    ) -> None:  # Báo cho bên đọc sau khi xếp tin.
         super().put(item, block=block, timeout=timeout)
         # Release the queue mutex before taking the listener's receive lock.
         self._notify()
 
     if sys.version_info >= (3, 13):
 
-        def shutdown(self, immediate: bool = False) -> None:
+        def shutdown(self, immediate: bool = False) -> None:  # Báo dừng cho bên đọc.
             super().shutdown(immediate)
             self._notify()
 
-    def put_latest(self, item: dict[str, Any]) -> bool:
+    def put_latest(
+        self, item: dict[str, Any]
+    ) -> bool:  # Nhường chỗ cho tin mới khi đầy.
         """Insert an event and report whether it actually displaced another."""
         try:
             self.put_nowait(item)
@@ -71,17 +73,17 @@ class _MessageQueue(queue.Queue[dict[str, Any]]):
             return dropped
 
     # Queue calls both hooks under its mutex, including for get_nowait().
-    def _put(self, item: dict[str, Any]) -> None:
+    def _put(self, item: dict[str, Any]) -> None:  # Lưu thời điểm tin vào hàng đợi.
         self._arrivals.append(self._clock())
         super()._put(item)
 
-    def _get(self) -> dict[str, Any]:
+    def _get(self) -> dict[str, Any]:  # Lấy tin và bỏ mốc giờ tương ứng.
         self._arrivals.popleft()
         return super()._get()
 
     def get_if_ready(
         self, deadline: float | None, *, raise_on_shutdown: bool = False
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | None:  # Chỉ lấy tin đầu nếu đến đúng hạn.
         # A wake-up may belong to a message already taken by another reader.
         # Check the actual head and remove it under the same queue lock.
         with self.not_empty:
@@ -105,7 +107,7 @@ class _MessageReceiver:
 
     def __init__(
         self, message_queue_maxsize: int, *, clock: Callable[[], float]
-    ) -> None:
+    ) -> None:  # Tạo hàng đợi chung cho hai cách đọc tin.
         try:
             queue_size = int(message_queue_maxsize)
         except (TypeError, ValueError):
@@ -129,7 +131,7 @@ class _MessageReceiver:
 
     def get_message_blocking(
         self, block: bool = False, timeout: float | None = None
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | None:  # Đọc tin đồng bộ với tùy chọn chờ.
         """Chờ tối đa đến khi phiên hiện tại dừng, vẫn cho phép đọc tin có sẵn."""
         if block:
             _validate_receive_timeout(timeout)
@@ -146,7 +148,9 @@ class _MessageReceiver:
                 self._receive_ready.wait(remaining)
         return None
 
-    async def get_message(self, timeout: float | None = None) -> dict[str, Any] | None:
+    async def get_message(
+        self, timeout: float | None = None
+    ) -> dict[str, Any] | None:  # Chờ tin mà không chặn vòng lặp asyncio.
         """Chờ tin nhắn, trả None khi hết hạn hoặc đã ngắt kết nối và queue rỗng."""
         _validate_receive_timeout(timeout)
         loop = asyncio.get_running_loop()
@@ -181,7 +185,7 @@ class _MessageReceiver:
                 with self._receive_lock:
                     self._receivers.pop(ready, None)
 
-    def _wake_message_waiters(self) -> None:
+    def _wake_message_waiters(self) -> None:  # Báo cho cả luồng và tác vụ đang chờ tin.
         with self._receive_ready:
             self._receive_ready.notify_all()
             if not self._receivers:

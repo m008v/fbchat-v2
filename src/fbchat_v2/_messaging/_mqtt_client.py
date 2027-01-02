@@ -15,12 +15,12 @@ _CONNACK_CODES = {
 }
 
 
-def connack_rc(reason_code: object) -> object:
+def connack_rc(reason_code: object) -> object:  # Quy đổi mã CONNACK về chuẩn MQTT 3.
     value = getattr(reason_code, "value", reason_code)
     return _CONNACK_CODES.get(value, value) if isinstance(value, int) else reason_code
 
 
-def mqtt_client_options() -> dict[str, Any]:
+def mqtt_client_options() -> dict[str, Any]:  # Chọn cấu hình theo phiên bản Paho.
     options: dict[str, Any] = {
         "client_id": "mqttwsclient",
         "clean_session": True,

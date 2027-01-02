@@ -86,7 +86,7 @@ class listeningEvent(_MessageReceiver):
         reconnect_policy: ReconnectPolicy | None = None,
         on_connection_state: ConnectionCallback | None = None,
         proxy: str | None = None,
-    ) -> None:
+    ) -> None:  # Cấu hình hàng đợi, proxy và kết nối lại MQTT.
         # Producers and readers compare deadlines against the same clock.
         super().__init__(message_queue_maxsize, clock=lambda: time.monotonic())
         self.bodyResults = self._fresh_body_results()
@@ -120,22 +120,22 @@ class listeningEvent(_MessageReceiver):
         self._recent_messages: OrderedDict[tuple[str, str], float] = OrderedDict()
 
     @property
-    def connection_state(self) -> str:
+    def connection_state(self) -> str:  # Lấy tên trạng thái kết nối hiện tại.
         return str(self._connection_tracker.snapshot()["state"])
 
     @property
-    def connection_status(self) -> dict[str, Any]:
+    def connection_status(self) -> dict[str, Any]:  # Đọc trạng thái và lần thử lại.
         return self._connection_tracker.snapshot()
 
     def set_connection_state_callback(
         self, callback: ConnectionCallback | None
-    ) -> None:
+    ) -> None:  # Đổi callback theo dõi kết nối.
         self._connection_tracker.set_callback(callback)
 
-    def _active_transport(self) -> AccountTransport | None:
+    def _active_transport(self) -> AccountTransport | None:  # Chọn transport hiện tại.
         return current_account_transport() or self._account_transport
 
-    def _prepare_mqtt_transport(self) -> str | None:
+    def _prepare_mqtt_transport(self) -> str | None:  # Kiểm tra proxy và quyền kết nối.
         transport = self._active_transport()
         effective_proxy = resolve_account_proxy(self._proxy, transport=transport)
         if transport is not None:
@@ -145,7 +145,7 @@ class listeningEvent(_MessageReceiver):
         self._resolved_proxy = effective_proxy
         return effective_proxy
 
-    def _is_current_client(self, client: mqtt.Client) -> bool:
+    def _is_current_client(self, client: mqtt.Client) -> bool:  # Bỏ qua client cũ.
         with self._receive_lock:
             if self.mqtt is not None:
                 return self.mqtt is client
@@ -153,10 +153,14 @@ class listeningEvent(_MessageReceiver):
             # client during reconnect backoff and after the listener stops.
             return not self._run_lock.locked() and not self._stop_event.is_set()
 
-    def _accepts_message(self, client: mqtt.Client) -> bool:
+    def _accepts_message(
+        self, client: mqtt.Client
+    ) -> bool:  # Bỏ tin từ client cũ hoặc đã dừng.
         return not self._stop_event.is_set() and self._is_current_client(client)
 
-    def _remember_message(self, body: dict[str, Any]) -> bool:
+    def _remember_message(
+        self, body: dict[str, Any]
+    ) -> bool:  # Lọc trùng theo ID tin và hội thoại.
         """Gọi khi giữ _receive_lock để ghi nhận và chuyển tin trong cùng phiên."""
         message_id = body.get("messageID")
         if not isinstance(message_id, str) or not message_id or len(message_id) > 1024:
@@ -180,7 +184,7 @@ class listeningEvent(_MessageReceiver):
 
     def _stop_receiving(
         self, *, only_if_idle: bool = False, owner: threading.Event | None = None
-    ) -> mqtt.Client | None:
+    ) -> mqtt.Client | None:  # Dừng nhận và đánh thức các bên chờ tin.
         with self._receive_lock:
             # Cancellation cleanup may run after a new listener has started.
             if owner is not None and not owner.is_set():
@@ -196,7 +200,9 @@ class listeningEvent(_MessageReceiver):
         self._wake_message_waiters()
         return client
 
-    def _publish_body_results(self, body: dict[str, Any]) -> None:
+    def _publish_body_results(
+        self, body: dict[str, Any]
+    ) -> None:  # Xếp tin mới và đếm tin cũ bị loại.
         self.bodyResults = body
         if self.messageQueue.put_latest(body):
             with self._receive_lock:
@@ -209,7 +215,9 @@ class listeningEvent(_MessageReceiver):
             )
 
     @staticmethod
-    def _coerce_seq_id(value: Any, source: str = "seq_id") -> int | None:
+    def _coerce_seq_id(
+        value: Any, source: str = "seq_id"
+    ) -> int | None:  # Chỉ nhận số thứ tự đồng bộ không âm.
         try:
             seq_id = int(str(value).strip())
         except (TypeError, ValueError):
@@ -222,7 +230,7 @@ class listeningEvent(_MessageReceiver):
 
     def _set_last_seq_id(
         self, value: Any, source: str = "seq_id", *, sync_token: str | None = None
-    ) -> bool:
+    ) -> bool:  # Cập nhật mốc và token nếu số thứ tự không lùi.
         seq_id = self._coerce_seq_id(value, source)
         if seq_id is None:
             return False
@@ -237,7 +245,7 @@ class listeningEvent(_MessageReceiver):
         _safe_print(f"[{datetime.datetime.now()}] Bỏ qua {source} cũ.")
         return False
 
-    def _begin_sequence_lookup(self) -> int | None:
+    def _begin_sequence_lookup(self) -> int | None:  # Giới hạn lượt tra mốc đồng bộ.
         with self._sequence_lock:
             # The MQTT worker owns the refresh until it snapshots the outcome.
             if self._queue_lookup_thread is None:
@@ -246,7 +254,9 @@ class listeningEvent(_MessageReceiver):
                 return None
             return self._sequence_generation
 
-    def _apply_thread_data(self, generation: int, result: dict[str, Any]) -> int | None:
+    def _apply_thread_data(
+        self, generation: int, result: dict[str, Any]
+    ) -> int | None:  # Chỉ áp dụng kết quả tra cứu còn hiệu lực.
         seq_id = self._coerce_seq_id(
             result.get("last_seq_id"), "GraphQL sync_sequence_id"
         )
@@ -259,7 +269,9 @@ class listeningEvent(_MessageReceiver):
                 self._sequence_error = None
             return self.lastSeqID
 
-    def _sequence_failed(self, generation: int, error: Exception) -> int | None:
+    def _sequence_failed(
+        self, generation: int, error: Exception
+    ) -> int | None:  # Ghi lỗi tra cứu và giữ mốc đồng bộ hiện có.
         reason = classify_connection_error(error)
         with self._sequence_lock:
             if generation != self._sequence_generation:
@@ -271,7 +283,7 @@ class listeningEvent(_MessageReceiver):
         )
         return seq_id
 
-    def get_last_seq_id_blocking(self) -> int | None:
+    def get_last_seq_id_blocking(self) -> int | None:  # Tra mốc qua GraphQL đồng bộ.
         generation = self._begin_sequence_lookup()
         if generation is None:
             return self.lastSeqID
@@ -281,7 +293,7 @@ class listeningEvent(_MessageReceiver):
         except Exception as error:
             return self._sequence_failed(generation, error)
 
-    async def get_last_seq_id(self) -> int | None:
+    async def get_last_seq_id(self) -> int | None:  # Tra mốc qua GraphQL bất đồng bộ.
         generation = self._begin_sequence_lookup()
         if generation is None:
             return self.lastSeqID
@@ -291,7 +303,7 @@ class listeningEvent(_MessageReceiver):
         except Exception as error:
             return self._sequence_failed(generation, error)
 
-    def _mark_fatal(self, reason: str) -> None:
+    def _mark_fatal(self, reason: str) -> None:  # Ghi nhận lỗi buộc listener phải dừng.
         if self._fatal_reason is not None:
             return
         self._fatal_reason = reason
@@ -303,7 +315,9 @@ class listeningEvent(_MessageReceiver):
             "auth_required" if reason == "auth_required" else "fatal", reason
         )
 
-    def _queue_cursor(self, client: mqtt.Client) -> tuple[int, str | None] | None:
+    def _queue_cursor(
+        self, client: mqtt.Client
+    ) -> tuple[int, str | None] | None:  # Lấy mốc đồng bộ và token, tra lại khi thiếu.
         """Chụp cặp sequence và token, chỉ cho phép một lượt làm mới tại một thời điểm."""
         with self._sequence_lock:
             if self.syncToken is not None and self.lastSeqID is not None:
@@ -329,7 +343,9 @@ class listeningEvent(_MessageReceiver):
         client.disconnect()
         return None
 
-    def _publish_pending_queue(self, client: mqtt.Client) -> bool:
+    def _publish_pending_queue(
+        self, client: mqtt.Client
+    ) -> bool:  # Gửi yêu cầu đồng bộ khi listener còn chạy.
         if self._stop_event.is_set() or self._fatal_reason is not None:
             return False
         cursor = self._queue_cursor(client)
@@ -355,7 +371,7 @@ class listeningEvent(_MessageReceiver):
         flags: Any,
         reason_code: object,
         properties: object | None = None,
-    ) -> None:
+    ) -> None:  # Kiểm tra mã kết nối trước khi đồng bộ.
         if not self._is_current_client(client):
             return
         if self._stop_event.is_set():
@@ -380,7 +396,9 @@ class listeningEvent(_MessageReceiver):
             self._connected_since = time.monotonic()
             self._connection_tracker.update("connected")
 
-    def _on_message(self, client: mqtt.Client, userdata: Any, msg: Any) -> None:
+    def _on_message(
+        self, client: mqtt.Client, userdata: Any, msg: Any
+    ) -> None:  # Lọc trùng, xếp tin và cập nhật mốc đồng bộ.
         if not self._accepts_message(client):
             return
         decoded = decode_sync_payload(msg.payload)
@@ -414,7 +432,9 @@ class listeningEvent(_MessageReceiver):
         if "errorCode" in payload:
             self._handle_queue_error(client, payload["errorCode"])
 
-    def _handle_queue_error(self, client: mqtt.Client, error: object) -> None:
+    def _handle_queue_error(
+        self, client: mqtt.Client, error: object
+    ) -> None:  # Thử đồng bộ lại khi hàng đợi bị tràn.
         is_overflow = error == 100 or str(error).upper() == "ERROR_QUEUE_OVERFLOW"
         with self._receive_lock:
             if not self._accepts_message(client):
@@ -448,13 +468,13 @@ class listeningEvent(_MessageReceiver):
         disconnect_flags: object,
         reason_code: object | None = None,
         properties: object | None = None,
-    ) -> None:
+    ) -> None:  # Báo trạng thái kết nối lại khi bị ngắt.
         if not self._is_current_client(client):
             return
         if not self._stop_event.is_set() and self._fatal_reason is None:
             self._connection_tracker.update("reconnecting", "network")
 
-    def _build_client(self) -> mqtt.Client:
+    def _build_client(self) -> mqtt.Client:  # Tạo client MQTT qua WebSocket có TLS.
         session_id = generate_session_id()
         user: dict[str, object] = {
             "u": self.dataFB["FacebookID"],
@@ -509,11 +529,11 @@ class listeningEvent(_MessageReceiver):
         )
         return client
 
-    def connect_mqtt_blocking(self) -> None:
+    def connect_mqtt_blocking(self) -> None:  # Chạy listener MQTT trên luồng hiện tại.
         """Run one MQTT supervisor; startup and runtime share the retry policy."""
         self._run_listener()
 
-    def _run_connection(self) -> str | None:
+    def _run_connection(self) -> str | None:  # Chạy một phiên MQTT rồi đóng client.
         """Chạy một client, đóng nó và trả về lý do kết thúc cho vòng retry."""
         self._reconnect_requested.clear()
         self._connected_since = None
@@ -548,7 +568,7 @@ class listeningEvent(_MessageReceiver):
                 if self.mqtt is client:
                     self.mqtt = None
 
-    def _retry_delay(self, attempts: int) -> float:
+    def _retry_delay(self, attempts: int) -> float:  # Tính thời gian chờ thử lại.
         if not self.reconnect_policy.allows(attempts):
             reason = (
                 "retry_disabled"
@@ -565,7 +585,7 @@ class listeningEvent(_MessageReceiver):
         self,
         cancelled: threading.Event | None = None,
         claimed: threading.Event | None = None,
-    ) -> None:
+    ) -> None:  # Giám sát một listener và thử lại khi lỗi mạng.
         with self._receive_lock:
             if cancelled is not None:
                 self._pending_starts.discard(cancelled)
@@ -612,7 +632,7 @@ class listeningEvent(_MessageReceiver):
                     claimed.clear()
                 self._run_lock.release()
 
-    async def connect_mqtt(self) -> None:
+    async def connect_mqtt(self) -> None:  # Chạy MQTT ở luồng riêng, dọn dẹp khi hủy.
         """Run MQTT off-loop and reap its worker when the coroutine is cancelled."""
         cancelled = threading.Event()
         claimed = threading.Event()
@@ -641,7 +661,9 @@ class listeningEvent(_MessageReceiver):
             with self._receive_lock:
                 self._pending_starts.discard(cancelled)
 
-    def _disconnect_client(self, owner: threading.Event | None = None) -> None:
+    def _disconnect_client(
+        self, owner: threading.Event | None = None
+    ) -> None:  # Dừng nhận tin rồi ngắt đúng client.
         client = self._stop_receiving(owner=owner)
         if client is not None:
             try:
@@ -649,11 +671,11 @@ class listeningEvent(_MessageReceiver):
             except (OSError, ValueError):
                 _safe_print("MQTT disconnect failed (details hidden).")
 
-    def disconnect_blocking(self) -> None:
+    def disconnect_blocking(self) -> None:  # Ngắt MQTT và giữ trạng thái lỗi nếu có.
         self._disconnect_client()
         if self.connection_state not in {"fatal", "auth_required"}:
             self._connection_tracker.update("stopped", "stopped")
 
-    async def disconnect(self) -> None:
+    async def disconnect(self) -> None:  # Ngắt MQTT trên một luồng riêng.
         # The MQTT loop may already occupy the only default executor worker.
         await run_listener_worker(self.disconnect_blocking)

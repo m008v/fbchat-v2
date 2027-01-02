@@ -46,7 +46,9 @@ class MetricsSnapshot:
 
 
 class BotMetrics:
-    def __init__(self, *, hook: Callable[[MetricUpdate], None] | None = None) -> None:
+    def __init__(
+        self, *, hook: Callable[[MetricUpdate], None] | None = None
+    ) -> None:  # Khởi tạo bộ đếm và ngưỡng độ trễ RPC.
         self._hook = hook
         self._lock = threading.Lock()
         self._state = ("stopped", 0)
@@ -61,7 +63,7 @@ class BotMetrics:
         self._webhook_retries_count = 0
         self._webhook_failures_count = 0
 
-    def snapshot(self) -> MetricsSnapshot:
+    def snapshot(self) -> MetricsSnapshot:  # Lấy số liệu tại cùng một thời điểm.
         with self._lock:
             return MetricsSnapshot(
                 self._state[0],
@@ -77,44 +79,44 @@ class BotMetrics:
                 self._webhook_failures_count,
             )
 
-    def _emit(self, name: str, value: int | float) -> None:
+    def _emit(self, name: str, value: int | float) -> None:  # Báo chỉ số mới qua hook.
         if self._hook is not None:
             try:
                 self._hook(MetricUpdate(name, value))
             except Exception:
                 _LOGGER.warning("Bot metric hook failed")
 
-    def _sent_message(self) -> None:
+    def _sent_message(self) -> None:  # Đếm tin nhắn đã gửi.
         with self._lock:
             self._sent += 1
         self._emit("fbchat.messages.sent", 1)
 
-    def _received_message(self) -> None:
+    def _received_message(self) -> None:  # Đếm tin nhắn đã nhận.
         with self._lock:
             self._received += 1
         self._emit("fbchat.messages.received", 1)
 
-    def _dropped_event(self) -> None:
+    def _dropped_event(self) -> None:  # Đếm sự kiện bị bỏ qua.
         with self._lock:
             self._dropped += 1
         self._emit("fbchat.events.dropped", 1)
 
-    def _webhook_forwarded(self) -> None:
+    def _webhook_forwarded(self) -> None:  # Đếm lượt chuyển tiếp qua webhook.
         with self._lock:
             self._webhook_forwarded_count += 1
         self._emit("fbchat.webhook.forwarded", 1)
 
-    def _webhook_retried(self) -> None:
+    def _webhook_retried(self) -> None:  # Đếm lượt gửi lại webhook.
         with self._lock:
             self._webhook_retries_count += 1
         self._emit("fbchat.webhook.retries", 1)
 
-    def _webhook_failed(self) -> None:
+    def _webhook_failed(self) -> None:  # Đếm lượt gửi webhook thất bại.
         with self._lock:
             self._webhook_failures_count += 1
         self._emit("fbchat.webhook.failures", 1)
 
-    def _rpc_finished(self, seconds: float) -> None:
+    def _rpc_finished(self, seconds: float) -> None:  # Ghi độ trễ RPC theo ngưỡng.
         with self._lock:
             self._rpc_count += 1
             self._rpc_seconds += seconds
@@ -123,7 +125,9 @@ class BotMetrics:
                     self._rpc_buckets[index] += 1
         self._emit("fbchat.bridge.rpc.duration", seconds)
 
-    def _connection_changed(self, state: str, attempt: int = 0) -> None:
+    def _connection_changed(
+        self, state: str, attempt: int = 0
+    ) -> None:  # Cập nhật trạng thái và đếm lần kết nối lại.
         if state not in _STATES:
             raise ValueError("Trạng thái kết nối không hợp lệ.")
         with self._lock:
@@ -136,7 +140,9 @@ class BotMetrics:
             self._emit("fbchat.reconnects", 1)
 
 
-def prometheus_metrics(metrics: Mapping[str, BotMetrics]) -> str:
+def prometheus_metrics(
+    metrics: Mapping[str, BotMetrics],
+) -> str:  # Xuất số liệu Prometheus theo tên tài khoản.
     """Render Prometheus text format using operator-defined account aliases."""
     snapshots = {
         alias.replace("\\", "\\\\")

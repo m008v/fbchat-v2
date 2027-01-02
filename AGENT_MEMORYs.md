@@ -1,5 +1,12 @@
 # Agent Memories
 
+## 2027-01-03 - Đồng bộ chú thích hàm từ main sau v2.4.4
+
+- **Phạm vi** Lấy 844 chú thích tiếng Việt (670 `def`, 174 `async def`) trong 63 file từ bản sinh bởi `scripts/sync_canonical_package.py` ở `a00e1ab`. Gói không chứa `src/main.py` và hai script thử E2EE nên 45 chú thích ở đó chỉ có trên main.
+- **Đối chiếu** AST trước và sau giống nhau. Giữ nguyên phiên bản 2.4.4 và năm checksum bridge đã phát hành. Wheel dựng thử chỉ khác wheel chính thức ở 63 file có chú thích và `RECORD`. Hai file chính thức vẫn khớp `SHA256SUMS-python`. Không phát hành bản mới.
+- **Kiểm tra** Checkout đạt 17/17 test. Cài riêng wheel trên Python 3.12 và sdist trên 3.14, mỗi môi trường khớp 83/83 file, qua 17 test đóng gói và 149 test bot, CLI và webhook với `-W error`. Compileall, Ruff lint, mypy, pip check, Twine strict và quét UTF-8 đạt.
+- **Định dạng** So với `46a7033`, Black và Ruff không đề xuất sửa thêm dòng nào. Vẫn còn ba import dài do thêm tiền tố `fbchat_v2.` và đề xuất đổi dấu nháy của Ruff trong file checksum do workflow tạo. Giữ nguyên để khớp nguồn.
+
 ## 2027-01-03 - Đã công bố 2.4.4 trên GitHub và PyPI
 
 - Đã push mã gói ở `abdb267` và kiểm tra cả 93 file trên remote, gồm 83 file trong `src/fbchat_v2`, trước khi công khai [GitHub Release v2.4.4](https://github.com/m008v/fbchat-v2/releases/tag/v2.4.4) lúc 00:24:39 giờ Việt Nam. Bản Latest có chín file. Tải ẩn danh cả chín file đều khớp bản đã xác minh.

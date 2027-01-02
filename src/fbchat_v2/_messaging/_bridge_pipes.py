@@ -21,7 +21,7 @@ def drain_stderr(
     log_stderr: bool,
     chunk_size: int,
     line_limit: int,
-) -> None:
+) -> None:  # Đọc liên tục để stderr không đầy và chặn bridge.
     """Đọc liên tục để bridge không kẹt khi pipe đầy, kể cả lúc tắt log."""
     assert proc.stderr is not None
     pending = bytearray()
@@ -69,7 +69,7 @@ def drain_stderr(
         _log_stderr_line(pending)
 
 
-def _log_stderr_line(raw: bytearray) -> None:
+def _log_stderr_line(raw: bytearray) -> None:  # Che thông tin nhạy cảm trong stderr.
     # Decode cả dòng để không làm hỏng UTF-8 bị chia giữa hai lần đọc.
     line = raw.decode("utf-8", errors="replace").rstrip()
     try:
@@ -80,7 +80,7 @@ def _log_stderr_line(raw: bytearray) -> None:
     safe_print(f"[bridge stderr] {redacted}", file=sys.stderr)
 
 
-def _close_pipe(pipe: IO[bytes] | None) -> None:
+def _close_pipe(pipe: IO[bytes] | None) -> None:  # Đóng pipe và chỉ ghi tên lỗi.
     if pipe is None or not hasattr(pipe, "close"):
         return
     try:
@@ -97,7 +97,7 @@ def request_eof(
     *,
     lock_timeout: float,
     exit_timeout: float,
-) -> bool:
+) -> bool:  # Đóng stdin giữa các lượt ghi rồi chờ bridge thoát.
     """Stop input between RPC writes. A blocked writer requires termination."""
     if not write_lock.acquire(timeout=lock_timeout):
         return False
@@ -114,7 +114,7 @@ def request_eof(
 
 def close_process_pipes(
     proc: subprocess.Popen[bytes], workers: Sequence[threading.Thread]
-) -> None:
+) -> None:  # Chờ các luồng trong giới hạn rồi đóng các pipe.
     # Allow the readers to drain complete responses and the last stderr line.
     # Never wait under the bridge state lock or join a callback's own thread.
     deadline = time.monotonic() + 1.0

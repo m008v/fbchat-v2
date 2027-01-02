@@ -7,7 +7,7 @@ import sys
 from typing import TextIO
 
 
-def configure_utf8_console() -> None:
+def configure_utf8_console() -> None:  # Bật UTF-8 cho đầu ra nếu được hỗ trợ.
     """Use UTF-8 for CLI entry points without breaking custom output streams."""
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -20,7 +20,9 @@ def configure_utf8_console() -> None:
             continue
 
 
-def safe_print(message: object, *, file: TextIO | None = None) -> None:
+def safe_print(
+    message: object, *, file: TextIO | None = None
+) -> None:  # In an toàn khi đầu ra thiếu ký tự.
     """Print text while escaping characters unsupported by the output stream."""
     target = file if file is not None else sys.stdout
     text = str(message)

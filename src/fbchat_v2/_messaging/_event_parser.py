@@ -26,29 +26,31 @@ _MAX_ATTACHMENTS = 64
 _MAX_INT64 = 2**63
 
 
-def _positive_int64(value: object) -> int | None:
+def _positive_int64(value: object) -> int | None:  # Chỉ nhận số nguyên int64 dương.
     if type(value) is int and 0 < value < _MAX_INT64:
         return value
     return None
 
 
-def _non_negative_int(value: object) -> int:
+def _non_negative_int(value: object) -> int:  # Giữ số nguyên không âm, mặc định là 0.
     if type(value) is int and value >= 0:
         return value
     return 0
 
 
-def _optional_float(value: object) -> float | None:
+def _optional_float(value: object) -> float | None:  # Đổi số sang float, bỏ qua bool.
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     return None
 
 
-def _clean_str(value: object) -> str:
+def _clean_str(value: object) -> str:  # Thay giá trị không phải chuỗi bằng chuỗi rỗng.
     return value if isinstance(value, str) else ""
 
 
-def _parse_receipt_ids(raw: object) -> tuple[str, ...]:
+def _parse_receipt_ids(
+    raw: object,
+) -> tuple[str, ...]:  # Lọc ID biên nhận lỗi hoặc trùng.
     if not isinstance(raw, list):
         return ()
     ids: dict[str, None] = {}
@@ -65,7 +67,7 @@ def _parse_receipt_ids(raw: object) -> tuple[str, ...]:
     return tuple(ids)
 
 
-def _sender_str(value: object) -> str:
+def _sender_str(value: object) -> str:  # Chuẩn hóa ID người gửi thành chuỗi.
     if isinstance(value, str):
         return value.strip()
     if type(value) is int and value > 0:
@@ -73,7 +75,7 @@ def _sender_str(value: object) -> str:
     return ""
 
 
-def _valid_chat_jid(value: object) -> str | None:
+def _valid_chat_jid(value: object) -> str | None:  # Kiểm tra định dạng JID hội thoại.
     if (
         isinstance(value, str)
         and "@" in value
@@ -84,7 +86,7 @@ def _valid_chat_jid(value: object) -> str | None:
     return None
 
 
-def _parse_attachments(raw: object) -> tuple[BotAttachment, ...]:
+def _parse_attachments(raw: object) -> tuple[BotAttachment, ...]:  # Đọc tệp đính kèm.
     if not isinstance(raw, (list, tuple)):
         return ()
     parsed: list[BotAttachment] = []
@@ -123,7 +125,9 @@ class _BridgeEventParser:
     actor: str
     include_self: bool
 
-    def _skip_sender(self, sender_id: str = "", sender_jid: str = "") -> bool:
+    def _skip_sender(
+        self, sender_id: str = "", sender_jid: str = ""
+    ) -> bool:  # Lọc sự kiện của chính bot theo ID hoặc JID.
         if self.include_self or not self.actor:
             return False
         if sender_id == self.actor:
@@ -133,22 +137,22 @@ class _BridgeEventParser:
         jid_user = sender_jid.partition("@")[0].partition(":")[0]
         return jid_user == self.actor
 
-    def _timestamp(self) -> int:
+    def _timestamp(self) -> int:  # Dùng giờ của gói nếu thiếu mốc sự kiện.
         return _non_negative_int(self.data.get("timestampMs")) or self.envelope_ts
 
-    def _chat_target(self, *, e2ee: bool) -> int | str | None:
+    def _chat_target(self, *, e2ee: bool) -> int | str | None:  # Chọn JID hoặc ID đích.
         if e2ee:
             return _valid_chat_jid(self.data.get("chatJid"))
         return _positive_int64(self.data.get("threadId"))
 
-    def _thread_target(self) -> int | str | None:
+    def _thread_target(self) -> int | str | None:  # Đọc ID hoặc JID từ trường threadId.
         # Khi sửa hoặc thu hồi tin nhắn, bridge đặt cả ID và JID vào threadId.
         thread = self.data.get("threadId")
         if isinstance(thread, str):
             return _valid_chat_jid(thread)
         return _positive_int64(thread)
 
-    def message(self, *, e2ee: bool) -> BotEvent | None:
+    def message(self, *, e2ee: bool) -> BotEvent | None:  # Đọc tin văn bản hoặc có tệp.
         data = self.data
         sender_id = _sender_str(data.get("senderId"))
         sender_jid = _clean_str(data.get("senderJid"))
@@ -192,7 +196,7 @@ class _BridgeEventParser:
             e2ee=e2ee,
         )
 
-    def reaction(self, *, e2ee: bool) -> BotEvent | None:
+    def reaction(self, *, e2ee: bool) -> BotEvent | None:  # Đọc thay đổi cảm xúc.
         data = self.data
         sender_id = _sender_str(data.get("senderId") if e2ee else data.get("actorId"))
         sender_jid = _clean_str(data.get("senderJid"))
@@ -216,7 +220,7 @@ class _BridgeEventParser:
             e2ee=e2ee,
         )
 
-    def edit(self) -> BotEvent | None:
+    def edit(self) -> BotEvent | None:  # Trích nội dung mới và số lần sửa tin.
         data = self.data
         message_id = _clean_str(data.get("messageId"))
         if not message_id:
@@ -242,7 +246,7 @@ class _BridgeEventParser:
             e2ee=is_e2ee,
         )
 
-    def unsend(self) -> BotEvent | None:
+    def unsend(self) -> BotEvent | None:  # Xác định tin bị thu hồi và hội thoại.
         data = self.data
         message_id = _clean_str(data.get("messageId"))
         if not message_id:
@@ -260,7 +264,7 @@ class _BridgeEventParser:
             e2ee=is_e2ee,
         )
 
-    def typing(self) -> BotEvent | None:
+    def typing(self) -> BotEvent | None:  # Đọc trạng thái gõ trong hội thoại thường.
         data = self.data
         sender_id = _sender_str(data.get("senderId"))
         if self._skip_sender(sender_id):
@@ -278,7 +282,7 @@ class _BridgeEventParser:
             e2ee=False,
         )
 
-    def read_receipt(self) -> BotEvent | None:
+    def read_receipt(self) -> BotEvent | None:  # Lấy người đọc và mốc đã đọc.
         data = self.data
         sender_id = _sender_str(data.get("readerId"))
         if self._skip_sender(sender_id):
@@ -297,7 +301,7 @@ class _BridgeEventParser:
             e2ee=False,
         )
 
-    def e2ee_receipt(self) -> BotEvent | None:
+    def e2ee_receipt(self) -> BotEvent | None:  # Phân loại biên nhận E2EE.
         data = self.data
         receipt_type = data.get("type")
         if not isinstance(receipt_type, str):
@@ -335,7 +339,7 @@ def parse_bridge_event(
     *,
     actor: str = "",
     include_self: bool = False,
-) -> BotEvent | None:
+) -> BotEvent | None:  # Chọn bộ phân tích theo loại sự kiện bridge.
     """Chuyển raw event từ bridge Go thành `BotEvent` bất biến, an toàn."""
     kind = event.get("type")
     data = event.get("data")

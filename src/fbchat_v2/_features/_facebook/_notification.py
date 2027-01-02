@@ -30,7 +30,7 @@ from fbchat_v2._core._utils import formAll, post_form_json_async
 GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 
 
-def _build_request(dataFB: dict[str, Any]) -> dict[str, Any]:
+def _build_request(dataFB: dict[str, Any]) -> dict[str, Any]:  # Yêu cầu 15 thông báo.
     data_form = formAll(dataFB, "CometNotificationsDropdownQuery", 6770067089747450)
     data_form["variables"] = json.dumps(
         {"count": 15, "environment": "MAIN_SURFACE", "scale": 3},
@@ -39,7 +39,7 @@ def _build_request(dataFB: dict[str, Any]) -> dict[str, Any]:
     return data_form
 
 
-def _parse_response(payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_response(payload: dict[str, Any]) -> dict[str, Any]:  # Đánh số thông báo.
     try:
         edges = payload["data"]["viewer"]["notifications_page"]["edges"]
     except (KeyError, TypeError):
@@ -60,7 +60,7 @@ async def func(
     dataFB: dict[str, Any],
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Lấy danh sách thông báo của tài khoản.
     try:
         payload = await post_form_json_async(
             GRAPHQL_URL,

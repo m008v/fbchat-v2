@@ -57,11 +57,11 @@ class _PublishState(TypedDict):
 _MISSING = object()
 
 
-def _json(data: Any) -> str:
+def _json(data: Any) -> str:  # Ghi JSON gọn và giữ nguyên Unicode.
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False)
 
 
-def _rc_success(rc: Any) -> bool:
+def _rc_success(rc: Any) -> bool:  # Nhận diện mã MQTT thành công.
     try:
         return int(rc) == 0
     except (TypeError, ValueError):
@@ -70,7 +70,7 @@ def _rc_success(rc: Any) -> bool:
 
 def _error_response(
     message: str, payload: dict[str, Any] | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Đóng gói lỗi kèm dữ liệu chẩn đoán.
     return {
         "error": 1,
         "messages": message,
@@ -84,7 +84,7 @@ def _build_ls_context(
     app_id: str = APP_ID,
     version_id: str = EDIT_MESSAGE_VERSION_ID,
     data_trace_id: Any = _MISSING,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Ghép các tác vụ vào một yêu cầu LS.
     payload = {
         "epoch_id": int(gen_threading_id()),
         "tasks": tasks,
@@ -103,7 +103,7 @@ def _build_ls_context(
 
 def _make_mqtt_client(
     dataFB: dict[str, Any], *, proxy: str | None = None
-) -> mqtt.Client:
+) -> mqtt.Client:  # Tạo MQTT client qua WebSocket có TLS.
     session_id = generate_session_id()
     chat_on = json_minimal(True)
     user = {
@@ -153,7 +153,7 @@ def _publish_ls_requests(
     *,
     proxy: str | None = None,
     target: object = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Gửi yêu cầu LS và chờ xác nhận từ MQTT.
     if isinstance(contexts, dict):
         contexts = [contexts]
     if not contexts:
@@ -180,7 +180,7 @@ def _publish_ls_requests(
         flags: Any,
         reason_code: object,
         properties: object | None = None,
-    ) -> None:
+    ) -> None:  # Gửi các tác vụ LS sau khi kết nối thành công.
         rc = connack_rc(reason_code)
         if not _rc_success(rc):
             if transport is not None and rc in (4, 5):
@@ -206,7 +206,7 @@ def _publish_ls_requests(
         mid: int,
         reason_code: Any = None,
         properties: Any = None,
-    ) -> None:
+    ) -> None:  # Đếm số lần MQTT xác nhận đã gửi.
         state["published"] += 1
         if state["published"] >= len(contexts):
             published.set()
@@ -217,7 +217,7 @@ def _publish_ls_requests(
         disconnect_flags: object,
         reason_code: object | None = None,
         properties: object | None = None,
-    ) -> None:
+    ) -> None:  # Báo lỗi nếu mất kết nối trước khi gửi xong.
         # Paho 1.x passes the disconnect code directly as the third argument.
         reason = disconnect_flags if reason_code is None else reason_code
         if not _rc_success(reason) and not published.is_set():
@@ -266,7 +266,9 @@ def _publish_ls_requests(
             client.loop_stop()
 
 
-def _build_edit_context(messageID: str, newText: str) -> dict[str, Any]:
+def _build_edit_context(
+    messageID: str, newText: str
+) -> dict[str, Any]:  # Ghép ID tin nhắn và nội dung mới cho LS.
     queryPayload = {
         "message_id": str(messageID),
         "text": str(newText),
@@ -290,7 +292,7 @@ def _editMessage_blocking(
     timeout: int = _DEFAULT_TIMEOUT,
     *,
     proxy: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Kiểm tra đầu vào rồi gửi lệnh sửa qua MQTT.
     if not messageID:
         return _error_response("messageID is required.")
     if newText is None or str(newText) == "":
@@ -319,7 +321,7 @@ async def editMessage(
     timeout: int = _DEFAULT_TIMEOUT,
     *,
     proxy: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chạy lệnh sửa tin trên luồng riêng.
     return await asyncio.to_thread(
         _editMessage_blocking, dataFB, messageID, newText, timeout, proxy=proxy
     )
@@ -332,7 +334,7 @@ async def func(
     timeout: int = _DEFAULT_TIMEOUT,
     *,
     proxy: str | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Chuyển yêu cầu sửa tin đến editMessage.
     return await editMessage(dataFB, messageID, newText, timeout=timeout, proxy=proxy)
 
 

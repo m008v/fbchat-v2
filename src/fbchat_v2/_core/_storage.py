@@ -39,26 +39,28 @@ if TYPE_CHECKING:
 
 class SessionStorage(ABC):
     @abstractmethod
-    def load(self) -> str | None:
+    def load(self) -> str | None:  # Đọc cookie hiện có trong kho phiên.
         """Đọc cookie hoặc trả về None."""
 
     @abstractmethod
-    def save(self, cookies: str) -> None:
+    def save(self, cookies: str) -> None:  # Lưu cookie mới vào kho phiên.
         """Lưu cookie."""
 
     @abstractmethod
-    def clear(self) -> None:
+    def clear(self) -> None:  # Xóa cookie khỏi kho phiên.
         """Xóa cookie đã lưu."""
 
 
 class FileSessionStorage(SessionStorage):
     """JSON storage ghi atomically để tránh file bị cắt khi tiến trình dừng đột ngột."""
 
-    def __init__(self, filepath: str = "config.json", key: str = "cookies") -> None:
+    def __init__(
+        self, filepath: str = "config.json", key: str = "cookies"
+    ) -> None:  # Chọn tệp JSON và tên trường lưu cookie.
         self.filepath = Path(filepath)
         self.key = key
 
-    def _read_data(self) -> dict[str, Any]:
+    def _read_data(self) -> dict[str, Any]:  # Dùng dict rỗng nếu thiếu tệp cấu hình.
         """Chỉ khởi tạo cấu hình trống khi file chưa tồn tại."""
         try:
             with self.filepath.open("r", encoding="utf-8-sig") as file_handle:
@@ -73,7 +75,7 @@ class FileSessionStorage(SessionStorage):
             raise SessionStorageError("Cấu hình phiên phải là một đối tượng JSON.")
         return data
 
-    def _write_data(self, data: dict[str, Any]) -> None:
+    def _write_data(self, data: dict[str, Any]) -> None:  # Ghi JSON qua tệp tạm.
         temporary_path: Path | None = None
         try:
             self.filepath.parent.mkdir(parents=True, exist_ok=True)
@@ -104,21 +106,21 @@ class FileSessionStorage(SessionStorage):
                         "Không ghi được cấu hình phiên và không xóa được file tạm."
                     ) from None
 
-    def load(self) -> str | None:
+    def load(self) -> str | None:  # Lấy cookie dạng chuỗi từ tệp JSON.
         try:
             value = self._read_data().get(self.key)
         except SessionStorageError:
             return None
         return value if isinstance(value, str) and value else None
 
-    def save(self, cookies: str) -> None:
+    def save(self, cookies: str) -> None:  # Ghi cookie và giữ các trường JSON khác.
         if not isinstance(cookies, str) or not cookies.strip():
             raise ValueError("Cookie lưu vào storage phải là chuỗi không rỗng.")
         data = self._read_data()
         data[self.key] = cookies
         self._write_data(data)
 
-    def clear(self) -> None:
+    def clear(self) -> None:  # Xóa riêng trường cookie trong tệp JSON.
         data = self._read_data()
         if self.key not in data:
             return
@@ -129,18 +131,18 @@ class FileSessionStorage(SessionStorage):
 class EnvSessionStorage(SessionStorage):
     """Storage dựa trên biến môi trường của tiến trình hiện tại."""
 
-    def __init__(self, env_var: str = "FB_COOKIES") -> None:
+    def __init__(self, env_var: str = "FB_COOKIES") -> None:  # Chọn biến lưu cookie.
         self.env_var = env_var
 
-    def load(self) -> str | None:
+    def load(self) -> str | None:  # Đọc cookie từ môi trường tiến trình.
         return os.environ.get(self.env_var)
 
-    def save(self, cookies: str) -> None:
+    def save(self, cookies: str) -> None:  # Gán cookie cho biến môi trường.
         if not isinstance(cookies, str) or not cookies.strip():
             raise ValueError("Cookie lưu vào storage phải là chuỗi không rỗng.")
         os.environ[self.env_var] = cookies
 
-    def clear(self) -> None:
+    def clear(self) -> None:  # Gỡ biến môi trường chứa cookie.
         os.environ.pop(self.env_var, None)
 
 
@@ -163,7 +165,9 @@ _MAX_CIPHERTEXT_BYTES = 2 * _MAX_SESSION_BYTES
 
 
 class _SessionCipher:
-    def __init__(self, key: bytes | str, *, scope: str) -> None:
+    def __init__(
+        self, key: bytes | str, *, scope: str
+    ) -> None:  # Khởi tạo Fernet theo phạm vi phiên.
         try:
             from cryptography.fernet import Fernet, InvalidToken
         except ImportError:
@@ -177,7 +181,7 @@ class _SessionCipher:
         self._invalid_token = InvalidToken
         self._scope = scope
 
-    def encode(self, session: Mapping[str, object]) -> bytes:
+    def encode(self, session: Mapping[str, object]) -> bytes:  # Mã hóa trường cần lưu.
         fields = {
             field: value
             for field in _SESSION_FIELDS
@@ -194,7 +198,7 @@ class _SessionCipher:
             raise SessionStorageError("Dữ liệu phiên vượt giới hạn lưu trữ.")
         return self._cipher.encrypt(payload)
 
-    def decode(self, raw: bytes | str) -> dict[str, str]:
+    def decode(self, raw: bytes | str) -> dict[str, str]:  # Giải mã đúng phạm vi phiên.
         if not isinstance(raw, (bytes, str)) or len(raw) > _MAX_CIPHERTEXT_BYTES:
             raise SessionStorageError(
                 "Bản ghi phiên có kích thước hoặc kiểu không hợp lệ."
@@ -219,7 +223,9 @@ class _SessionCipher:
         return {field: fields[field] for field in _SESSION_FIELDS if field in fields}
 
 
-def _check_saved_cookie(current: dict[str, str] | None, expected_cookie: str) -> None:
+def _check_saved_cookie(
+    current: dict[str, str] | None, expected_cookie: str
+) -> None:  # Phát hiện cookie đã đổi hoặc phiên đã mất.
     if current is None or not hmac.compare_digest(
         current["cookieFacebook"].encode("utf-8"), expected_cookie.encode("utf-8")
     ):
@@ -229,12 +235,14 @@ def _check_saved_cookie(current: dict[str, str] | None, expected_cookie: str) ->
 class EncryptedFileSessionStorage(SessionStorage):
     """Lưu phiên Fernet trong một file riêng, dành cho một tiến trình."""
 
-    def __init__(self, filepath: str | Path, *, key: bytes | str) -> None:
+    def __init__(
+        self, filepath: str | Path, *, key: bytes | str
+    ) -> None:  # Chuẩn bị tệp phiên mã hóa và khóa ghi.
         self.filepath = Path(filepath)
         self._codec = _SessionCipher(key, scope="file")
         self._lock = threading.Lock()
 
-    def load_session(self) -> dict[str, str] | None:
+    def load_session(self) -> dict[str, str] | None:  # Giải mã phiên trong tệp.
         try:
             with self.filepath.open("rb") as handle:
                 raw = handle.read(_MAX_CIPHERTEXT_BYTES + 1)
@@ -244,13 +252,13 @@ class EncryptedFileSessionStorage(SessionStorage):
             raise SessionStorageError("Không đọc được file phiên mã hóa.") from None
         return self._codec.decode(raw)
 
-    def load(self) -> str | None:
+    def load(self) -> str | None:  # Lấy cookie từ tệp phiên mã hóa.
         session = self.load_session()
         return None if session is None else session["cookieFacebook"]
 
     def save_session(
         self, session: Mapping[str, object], *, expected_cookie: str | None = None
-    ) -> None:
+    ) -> None:  # Ghi phiên mã hóa rồi thay tệp cũ.
         raw = self._codec.encode(session)
         with self._lock:
             current = self.load_session()
@@ -281,10 +289,10 @@ class EncryptedFileSessionStorage(SessionStorage):
                             "Lỗi khi ghi phiên, còn file mã hóa tạm cần dọn."
                         ) from None
 
-    def save(self, cookies: str) -> None:
+    def save(self, cookies: str) -> None:  # Lưu riêng cookie vào tệp mã hóa.
         self.save_session({"cookieFacebook": cookies})
 
-    def clear(self) -> None:
+    def clear(self) -> None:  # Khóa thao tác ghi rồi xóa tệp phiên.
         with self._lock:
             try:
                 self.filepath.unlink(missing_ok=True)
@@ -293,7 +301,7 @@ class EncryptedFileSessionStorage(SessionStorage):
 
     async def asave_session(
         self, session: Mapping[str, object], *, expected_cookie: str | None = None
-    ) -> None:
+    ) -> None:  # Ghi tệp phiên trên luồng riêng.
         await asyncio.to_thread(
             self.save_session, session, expected_cookie=expected_cookie
         )
@@ -309,7 +317,7 @@ class RedisSessionStorage:
         name: str,
         key: bytes | str,
         ttl_seconds: int | None = None,
-    ) -> None:
+    ) -> None:  # Đặt tên và thời hạn của phiên Redis.
         if not isinstance(name, str) or not 0 < len(name.strip()) <= 128:
             raise ValueError("Cần tên Redis riêng cho tài khoản.")
         if ttl_seconds is not None and (
@@ -321,7 +329,7 @@ class RedisSessionStorage:
         self._ttl = ttl_seconds
         self._codec = _SessionCipher(key, scope=self._name)
 
-    async def load_session(self) -> dict[str, str] | None:
+    async def load_session(self) -> dict[str, str] | None:  # Giải mã phiên từ Redis.
         from redis.exceptions import RedisError
 
         try:
@@ -330,13 +338,13 @@ class RedisSessionStorage:
             raise SessionStorageError("Không đọc được phiên từ Redis.") from None
         return None if raw is None else self._codec.decode(raw)
 
-    async def load(self) -> str | None:
+    async def load(self) -> str | None:  # Lấy cookie của phiên trong Redis.
         session = await self.load_session()
         return None if session is None else session["cookieFacebook"]
 
     async def asave_session(
         self, session: Mapping[str, object], *, expected_cookie: str | None = None
-    ) -> None:
+    ) -> None:  # Dùng WATCH để tránh ghi đè phiên vừa đổi.
         from redis.exceptions import RedisError, WatchError
 
         raw = self._codec.encode(session)
@@ -357,10 +365,10 @@ class RedisSessionStorage:
         except RedisError:
             raise SessionStorageError("Không ghi được phiên vào Redis.") from None
 
-    async def save(self, cookies: str) -> None:
+    async def save(self, cookies: str) -> None:  # Lưu riêng cookie đã mã hóa vào Redis.
         await self.asave_session({"cookieFacebook": cookies})
 
-    async def clear(self) -> None:
+    async def clear(self) -> None:  # Xóa bản ghi phiên khỏi Redis.
         from redis.exceptions import RedisError
 
         try:

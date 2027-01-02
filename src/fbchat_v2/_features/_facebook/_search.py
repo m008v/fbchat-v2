@@ -35,7 +35,9 @@ from fbchat_v2._core._utils import (
 GRAPHQL_URL = "https://www.facebook.com/api/graphql/"
 
 
-def _build_request(dataFB: dict[str, Any], keywordSearch: str) -> dict[str, Any]:
+def _build_request(
+    dataFB: dict[str, Any], keywordSearch: str
+) -> dict[str, Any]:  # Kiểm tra từ khóa và tạo truy vấn tìm người.
     keyword = str(keywordSearch).strip()
     if not keyword:
         raise ValueError("Từ khoá tìm kiếm không được để trống.")
@@ -82,7 +84,9 @@ def _build_request(dataFB: dict[str, Any], keywordSearch: str) -> dict[str, Any]
     return data_form
 
 
-def _parse_response(payload: dict[str, Any], keyword: str) -> dict[str, Any]:
+def _parse_response(
+    payload: dict[str, Any], keyword: str
+) -> dict[str, Any]:  # Lọc tối đa năm hồ sơ không trùng ID.
     try:
         edges = payload["data"]["serpResponse"]["results"]["edges"]
     except (KeyError, TypeError):
@@ -138,7 +142,7 @@ async def func(
     keywordSearch: str,
     *,
     client: httpx.AsyncClient | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any]:  # Tìm người trên Facebook theo từ khóa.
     try:
         keyword = str(keywordSearch).strip()
         payload = await post_form_json_async(

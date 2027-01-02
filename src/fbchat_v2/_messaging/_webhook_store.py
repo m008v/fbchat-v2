@@ -49,7 +49,7 @@ class WebhookRetryPolicy:
     max_concurrency: int = 32
     retryable_statuses: frozenset[int] = _DEFAULT_RETRYABLE_STATUSES
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # Kiểm tra giới hạn gửi và thử lại webhook.
         if type(self.max_attempts) is not int or not 1 <= self.max_attempts <= 10:
             raise ValueError("max_attempts phải là số nguyên từ 1 đến 10.")
         for field_name, upper in (
@@ -91,12 +91,12 @@ class WebhookRetryPolicy:
             normalized_statuses.add(code)
         object.__setattr__(self, "retryable_statuses", frozenset(normalized_statuses))
 
-    def is_retryable_status(self, status_code: int) -> bool:
+    def is_retryable_status(self, status_code: int) -> bool:  # Xét mã HTTP để thử lại.
         return status_code in self.retryable_statuses
 
     def delay_for_attempt(
         self, attempt: int, *, retry_after: float | None = None
-    ) -> float:
+    ) -> float:  # Tính thời gian chờ có xét Retry-After.
         """Tính thời gian chờ (giây) trước lần thử kế tiếp sau thất bại thứ `attempt`."""
         exponent = max(0, attempt - 1)
         computed = min(float(self.max_delay), float(self.base_delay) * (2**exponent))
@@ -108,7 +108,7 @@ class WebhookRetryPolicy:
         return computed
 
 
-def parse_webhook_retry_after(value: str | None) -> float | None:
+def parse_webhook_retry_after(value: str | None) -> float | None:  # Đọc số giây chờ.
     """Đọc header `Retry-After` dạng giây hoặc HTTP-date thành độ trễ không âm."""
     if not isinstance(value, str):
         return None
@@ -130,7 +130,9 @@ def parse_webhook_retry_after(value: str | None) -> float | None:
 class _WebhookCipher:
     """Mã hóa payload Redis bằng khóa dẫn xuất HMAC-SHA256 từ `secret`."""
 
-    def __init__(self, secret: bytes, *, namespace: str) -> None:
+    def __init__(
+        self, secret: bytes, *, namespace: str
+    ) -> None:  # Tạo bộ mã hóa dữ liệu webhook cho Redis.
         try:
             from cryptography.fernet import Fernet, InvalidToken
         except ImportError:
@@ -143,18 +145,22 @@ class _WebhookCipher:
         self._secret = secret
         self._namespace = namespace
 
-    def token_digest(self, token: str) -> str:
+    def token_digest(self, token: str) -> str:  # Tính HMAC cho token trả lời.
         return hmac.digest(
             self._secret,
             b"fbchat-v1.webhook-token." + token.encode("ascii"),
             "sha256",
         ).hex()
 
-    def dedup_digest(self, account: str, message_id: str) -> str:
+    def dedup_digest(
+        self, account: str, message_id: str
+    ) -> str:  # Tính HMAC theo tài khoản và ID tin nhắn.
         raw = f"fbchat-v1.webhook-dedup.{account}.{message_id}".encode("utf-8")
         return hmac.digest(self._secret, raw, "sha256").hex()
 
-    def encode(self, *, scope: str, data: Mapping[str, object]) -> bytes:
+    def encode(
+        self, *, scope: str, data: Mapping[str, object]
+    ) -> bytes:  # Giới hạn kích thước rồi mã hóa dữ liệu.
         envelope = {
             "v": 1,
             "ns": self._namespace,
@@ -168,7 +174,9 @@ class _WebhookCipher:
             raise ValueError("Payload webhook vượt quá giới hạn lưu trữ Redis.")
         return self._cipher.encrypt(serialized)
 
-    def decode(self, raw: bytes | str, *, scope: str) -> dict[str, Any] | None:
+    def decode(
+        self, raw: bytes | str, *, scope: str
+    ) -> dict[str, Any] | None:  # Giải mã và kiểm tra phạm vi dữ liệu.
         if not isinstance(raw, (bytes, str)) or len(raw) > _MAX_REDIS_PAYLOAD_BYTES * 2:
             return None
         token = raw.encode("ascii") if isinstance(raw, str) else raw
@@ -187,7 +195,9 @@ class _WebhookCipher:
         return data if isinstance(data, dict) else None
 
 
-def _serialize_message(message: BotMessage) -> dict[str, object]:
+def _serialize_message(
+    message: BotMessage,
+) -> dict[str, object]:  # Chỉ lưu thông tin cần để trả lời tin nhắn.
     """Chỉ giữ siêu dữ liệu đích tối thiểu; không lưu text tin đến vào Redis."""
     return {
         "account": message.account,
@@ -197,7 +207,7 @@ def _serialize_message(message: BotMessage) -> dict[str, object]:
     }
 
 
-def _deserialize_message(raw: object) -> BotMessage | None:
+def _deserialize_message(raw: object) -> BotMessage | None:  # Khôi phục đích trả lời.
     if not isinstance(raw, dict):
         return None
     account = raw.get("account")
@@ -228,29 +238,31 @@ def _deserialize_message(raw: object) -> BotMessage | None:
 class _InMemoryReplyStore:
     """Kho token reply dùng một lần trong RAM cho một tiến trình đơn lẻ."""
 
-    def __init__(self, *, token_ttl: int, max_pending: int) -> None:
+    def __init__(
+        self, *, token_ttl: int, max_pending: int
+    ) -> None:  # Giới hạn số lượng và thời hạn token trong RAM.
         self._token_ttl = token_ttl
         self._max_pending = max_pending
         self._pending: OrderedDict[str, tuple[float, BotMessage]] = OrderedDict()
 
-    def _evict(self, now: float) -> None:
+    def _evict(self, now: float) -> None:  # Loại token hết hạn hoặc cũ nhất khi đầy.
         while self._pending:
             expires, _ = next(iter(self._pending.values()))
             if expires > now and len(self._pending) < self._max_pending:
                 break
             self._pending.popitem(last=False)
 
-    def issue_token(self, message: BotMessage) -> str:
+    def issue_token(self, message: BotMessage) -> str:  # Cấp token dùng một lần.
         now = time.monotonic()
         self._evict(now)
         token = secrets.token_urlsafe(24)
         self._pending[token] = (now + self._token_ttl, message)
         return token
 
-    def revoke_token(self, token: str) -> None:
+    def revoke_token(self, token: str) -> None:  # Thu hồi token đang chờ trong RAM.
         self._pending.pop(token, None)
 
-    def peek(self, token: str) -> BotMessage | None:
+    def peek(self, token: str) -> BotMessage | None:  # Xem tin mà không dùng token.
         entry = self._pending.get(token)
         if entry is None:
             return None
@@ -260,14 +272,14 @@ class _InMemoryReplyStore:
             return None
         return message
 
-    def consume(self, token: str) -> BotMessage | None:
+    def consume(self, token: str) -> BotMessage | None:  # Lấy tin rồi xóa token.
         message = self.peek(token)
         if message is None:
             return None
         self._pending.pop(token, None)
         return message
 
-    def clear(self) -> None:
+    def clear(self) -> None:  # Xóa toàn bộ token chờ trong RAM.
         self._pending.clear()
 
 
@@ -288,7 +300,7 @@ class _ClaimedReply:
     request_id: str | None = field(repr=False)
 
 
-def _watch_conflict(error: BaseException) -> bool:
+def _watch_conflict(error: BaseException) -> bool:  # Nhận diện xung đột Redis WATCH.
     """redis-py cũng báo WatchError khi mất kết nối, kể cả sau EXEC."""
     from redis.exceptions import ConnectionError as RedisConnectionError
     from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -303,7 +315,9 @@ def _watch_conflict(error: BaseException) -> bool:
 _T = TypeVar("_T")
 
 
-async def _wait_io(operation: Awaitable[_T], *, timeout: float) -> _T:
+async def _wait_io(
+    operation: Awaitable[_T], *, timeout: float
+) -> _T:  # Chờ I/O có thời hạn và dọn tác vụ khi hủy.
     # Trên Python 3.10–3.11, wait_for có thể nuốt yêu cầu hủy trùng nhịp
     # Redis hoặc HTTP trả kết quả. Luôn chờ tác vụ con dừng nếu bị hủy.
     task = asyncio.ensure_future(operation)
@@ -318,7 +332,7 @@ async def _wait_io(operation: Awaitable[_T], *, timeout: float) -> _T:
     return task.result()
 
 
-async def _finish_cleanup(operation: Awaitable[None]) -> None:
+async def _finish_cleanup(operation: Awaitable[None]) -> None:  # Dọn xong mới báo hủy.
     """Hoàn token hoặc thu hồi lệnh đang chờ trước khi trả tín hiệu hủy."""
     task = asyncio.ensure_future(operation)
     cancelled = None
@@ -352,7 +366,7 @@ class _RedisReplyStore:
         redis_timeout: float,
         relay_timeout: float,
         max_pending: int = 1024,
-    ) -> None:
+    ) -> None:  # Cấu hình kho Redis và tạo ID cho worker.
         self._client = client
         self._namespace = namespace
         self._token_ttl = token_ttl
@@ -362,32 +376,32 @@ class _RedisReplyStore:
         self._worker_id = secrets.token_hex(16)
         self._cipher = _WebhookCipher(secret, namespace=namespace)
 
-    def _token_key(self, token: str) -> str:
+    def _token_key(self, token: str) -> str:  # Tạo khóa lưu token trả lời trên Redis.
         return f"{self._namespace}:webhook:token:{self._cipher.token_digest(token)}"
 
-    def _reservation_key(self, token: str) -> str:
+    def _reservation_key(self, token: str) -> str:  # Tạo khóa giữ chỗ cho một token.
         return f"{self._namespace}:webhook:hold:{self._cipher.token_digest(token)}"
 
-    def _dedup_key(self, account: str, message_id: str) -> str:
+    def _dedup_key(self, account: str, message_id: str) -> str:  # Tạo khóa chống trùng.
         digest = self._cipher.dedup_digest(account, message_id)
         return f"{self._namespace}:webhook:dedup:{digest}"
 
-    def _ready_key(self, account: str) -> str:
+    def _ready_key(self, account: str) -> str:  # Đặt tên khóa báo worker sẵn sàng.
         # Tách worker cũ đã tiêu token ở ingress khỏi giao thức nhận token tại worker.
         return f"{self._namespace}:webhook:ready:v2:{account}"
 
-    def _outbox_key(self, account: str) -> str:
+    def _outbox_key(self, account: str) -> str:  # Xác định hàng đợi gửi của tài khoản.
         return f"{self._namespace}:webhook:outbox:v2:{account}"
 
-    def _request_key(self, request_id: str) -> str:
+    def _request_key(self, request_id: str) -> str:  # Tạo khóa lưu yêu cầu chuyển tiếp.
         return f"{self._namespace}:webhook:req:{request_id}"
 
-    def _resp_key(self, request_id: str) -> str:
+    def _resp_key(self, request_id: str) -> str:  # Tạo khóa nhận kết quả chuyển tiếp.
         return f"{self._namespace}:webhook:resp:{request_id}"
 
     async def claim_event(
         self, account: str, message_id: str, delivery_id: str
-    ) -> bool:
+    ) -> bool:  # Giành quyền gửi webhook để tránh trùng tin.
         from redis.exceptions import RedisError
 
         if not message_id:
@@ -410,13 +424,15 @@ class _RedisReplyStore:
 
     async def release_event(
         self, account: str, message_id: str, delivery_id: str
-    ) -> None:
+    ) -> None:  # Nhả khóa chống trùng của đúng lượt gửi.
         if message_id:
             await self._delete_if_owner(
                 self._dedup_key(account, message_id), delivery_id
             )
 
-    async def issue_token(self, message: BotMessage, *, account_ready: bool) -> str:
+    async def issue_token(
+        self, message: BotMessage, *, account_ready: bool
+    ) -> str:  # Cấp token và lưu đích trả lời đã mã hóa.
         from redis.exceptions import RedisError
 
         token = secrets.token_urlsafe(24)
@@ -443,7 +459,7 @@ class _RedisReplyStore:
             ) from None
         return token
 
-    async def revoke_token(self, token: str) -> None:
+    async def revoke_token(self, token: str) -> None:  # Thu hồi token chưa ai giữ.
         # Không xóa dấu sở hữu do worker /reply đã ghi trong lúc chờ HTTP.
         await self._delete_if_matches(
             self._token_key(token),
@@ -451,7 +467,9 @@ class _RedisReplyStore:
             unless_present=self._reservation_key(token),
         )
 
-    async def _delete_if_owner(self, key: str, owner: str) -> None:
+    async def _delete_if_owner(
+        self, key: str, owner: str
+    ) -> None:  # Xóa khóa nếu còn quyền sở hữu.
         await self._delete_if_matches(
             key, lambda current: current in (owner, owner.encode("ascii"))
         )
@@ -462,7 +480,7 @@ class _RedisReplyStore:
         matches: Callable[[bytes | str], bool],
         *,
         unless_present: str | None = None,
-    ) -> None:
+    ) -> None:  # Xóa khóa nếu điều kiện vẫn đúng khi ghi.
         from redis.exceptions import RedisError, WatchError
 
         try:
@@ -490,7 +508,7 @@ class _RedisReplyStore:
 
     async def refresh_presence(
         self, ready_accounts: Mapping[str, bool], *, release_all: bool = False
-    ) -> None:
+    ) -> None:  # Cập nhật trạng thái sẵn sàng theo tài khoản.
         from redis.exceptions import RedisError
 
         owner_bytes = self._worker_id.encode("ascii")
@@ -521,7 +539,9 @@ class _RedisReplyStore:
         for account in not_ready_names:
             await self._delete_if_owner(self._ready_key(account), self._worker_id)
 
-    async def peek_token(self, token: str) -> BotMessage | None:
+    async def peek_token(
+        self, token: str
+    ) -> BotMessage | None:  # Tra đích khi token chưa bị giữ.
         from redis.exceptions import RedisError
 
         try:
@@ -542,7 +562,7 @@ class _RedisReplyStore:
 
     async def consume_token(
         self, token: str, *, request_id: str | None = None
-    ) -> _ClaimedReply | None:
+    ) -> _ClaimedReply | None:  # Giữ chỗ tạm thời mà chưa dùng token.
         """Giữ chỗ có hạn. Worker chết ở bước này không làm mất token gốc."""
         from redis.exceptions import RedisError
 
@@ -583,7 +603,9 @@ class _RedisReplyStore:
                 "Không giữ được reply token trong Redis."
             ) from None
 
-    async def begin_send(self, token: str, claim: _ClaimedReply) -> bool:
+    async def begin_send(
+        self, token: str, claim: _ClaimedReply
+    ) -> bool:  # Chỉ dùng token khi còn quyền giữ chỗ.
         """Chỉ chủ giữ chỗ hiện tại mới được tiêu token ngay trước bot.reply."""
         from redis.exceptions import RedisError
 
@@ -619,11 +641,15 @@ class _RedisReplyStore:
                 "Không xác nhận được reply token từ Redis."
             ) from None
 
-    async def restore_unsent(self, token: str, claim: _ClaimedReply) -> None:
+    async def restore_unsent(
+        self, token: str, claim: _ClaimedReply
+    ) -> None:  # Hoàn token cho tin chưa gửi, giữ nguyên hạn.
         """Giữ nguyên hạn gốc. Không tạo lại token đã hết hạn hoặc bị thu hồi."""
         await _finish_cleanup(self._restore_if_owner(token, claim))
 
-    async def _restore_if_owner(self, token: str, claim: _ClaimedReply) -> None:
+    async def _restore_if_owner(
+        self, token: str, claim: _ClaimedReply
+    ) -> None:  # Nhả chỗ hoặc hoàn token nếu còn quyền.
         from redis.exceptions import RedisError
 
         key = self._token_key(token)
@@ -651,7 +677,9 @@ class _RedisReplyStore:
                 "Không hoàn được reply token chưa gửi."
             ) from None
 
-    async def has_remote_ready_worker(self, account: str) -> bool:
+    async def has_remote_ready_worker(
+        self, account: str
+    ) -> bool:  # Tìm worker khác sẵn sàng trả lời.
         from redis.exceptions import RedisError
 
         try:
@@ -677,7 +705,7 @@ class _RedisReplyStore:
 
     async def _enqueue_relay(
         self, outbox: str, request_id: str, payload: bytes, expires_at: float
-    ) -> None:
+    ) -> None:  # Xếp lệnh mới mà không bỏ lệnh còn hạn.
         """Giới hạn theo tài khoản, không loại lệnh còn hạn để lấy chỗ."""
         from redis.exceptions import WatchError
 
@@ -721,7 +749,7 @@ class _RedisReplyStore:
 
     async def relay_reply(
         self, account: str, token: str, text: str
-    ) -> tuple[int, dict[str, str]]:
+    ) -> tuple[int, dict[str, str]]:  # Nhờ worker khác trả lời và chờ kết quả.
         from redis.exceptions import RedisError
 
         request_id = secrets.token_hex(16)
@@ -772,7 +800,9 @@ class _RedisReplyStore:
             return 502, {"status": "reply_failed"}
         return http_status, {"status": status_text}
 
-    async def _clear_relay_keys(self, outbox: str, request_id: str, token: str) -> None:
+    async def _clear_relay_keys(
+        self, outbox: str, request_id: str, token: str
+    ) -> None:  # Hủy lệnh chuyển tiếp trước khi nhả chỗ.
         from redis.exceptions import RedisError
 
         try:
@@ -803,7 +833,7 @@ class _RedisReplyStore:
 
     async def pop_relay_job(
         self, ready_accounts: Sequence[str], *, busy: bool = False
-    ) -> _RelayJob | None:
+    ) -> _RelayJob | None:  # Lấy và kiểm tra lệnh cho tài khoản sẵn sàng.
         from redis.exceptions import RedisError
 
         if not ready_accounts:
@@ -868,7 +898,7 @@ class _RedisReplyStore:
 
     async def push_relay_result(
         self, request_id: str, http_status: int, status: str
-    ) -> None:
+    ) -> None:  # Gửi kết quả đã mã hóa về worker yêu cầu.
         from redis.exceptions import RedisError
 
         resp_key = self._resp_key(request_id)

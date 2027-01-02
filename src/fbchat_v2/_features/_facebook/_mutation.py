@@ -4,7 +4,7 @@
 from typing import Any
 
 
-def _error_message(value: dict[str, Any]) -> str | None:
+def _error_message(value: dict[str, Any]) -> str | None:  # Lấy lỗi GraphQL nếu có.
     errors = value.get("errors")
     if errors is not None and errors != []:
         first = errors[0] if isinstance(errors, list) else errors
@@ -21,7 +21,7 @@ def _error_message(value: dict[str, Any]) -> str | None:
     return None
 
 
-def _has_failure_flag(value: dict[str, Any]) -> bool:
+def _has_failure_flag(value: dict[str, Any]) -> bool:  # Phát hiện cờ thất bại.
     # Chỉ chặn cờ thất bại tường minh ở lớp ngoài. Từng mutation tự xác nhận.
     for field in ("success", "status"):
         flag = value.get(field)
@@ -40,7 +40,7 @@ def _has_failure_flag(value: dict[str, Any]) -> bool:
 
 def mutation_node(
     payload: dict[str, Any], name: str
-) -> tuple[dict[str, Any], str | None]:
+) -> tuple[dict[str, Any], str | None]:  # Lấy kết quả khi các trạng thái nhất quán.
     """Trả node rỗng khi có lỗi, thiếu dữ liệu hoặc trạng thái mâu thuẫn."""
     message = _error_message(payload)
     if message:
@@ -68,7 +68,7 @@ def mutation_node(
     return node, None
 
 
-def has_id(value: object) -> bool:
+def has_id(value: object) -> bool:  # Chấp nhận chuỗi không rỗng hoặc số nguyên dương.
     if isinstance(value, str):
         return bool(value.strip())
     return type(value) is int and value > 0

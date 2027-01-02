@@ -53,7 +53,7 @@ _BRIDGE_SEND_METHODS = frozenset(
 )
 
 
-def _http_send_targets(form: object) -> tuple[str, ...]:
+def _http_send_targets(form: object) -> tuple[str, ...]:  # Tách ID người nhận tin.
     if not isinstance(form, Mapping):
         return ()
     for field in ("thread_fbid", "other_user_fbid"):
@@ -80,7 +80,7 @@ class AccountTransport:
         proxy: str | None = None,
         rate_limit: SendRateLimit | None = None,
         http2: bool = True,
-    ) -> None:
+    ) -> None:  # Cấu hình proxy, HTTP và hạn mức tài khoản.
         self._proxy = normalize_proxy(proxy)
         self._http2 = http2
         self._traffic = _AccountTraffic(rate_limit or SendRateLimit())
@@ -97,7 +97,7 @@ class AccountTransport:
         self._token_expired = False
         self._used = False
 
-    async def __aenter__(self) -> AccountTransport:
+    async def __aenter__(self) -> AccountTransport:  # Gắn client HTTP vào ngữ cảnh.
         if self._used:
             raise RuntimeError("Cần tạo AccountTransport mới cho mỗi vòng đời phiên.")
         client = httpx.AsyncClient(
@@ -115,7 +115,7 @@ class AccountTransport:
         self._scope = _ACTIVE_TRANSPORT.set(self)
         return self
 
-    async def __aexit__(self, *exc: object) -> None:
+    async def __aexit__(self, *exc: object) -> None:  # Đóng client và dọn phiên.
         if self._scope is not None:
             _ACTIVE_TRANSPORT.reset(self._scope)
             self._scope = None
@@ -129,7 +129,7 @@ class AccountTransport:
         if client is not None:
             await client.aclose()
 
-    def _require_client(self) -> httpx.AsyncClient:
+    def _require_client(self) -> httpx.AsyncClient:  # Kiểm tra client và event loop.
         if self._client is None:
             raise TransportError("account_closed")
         if asyncio.get_running_loop() is not self._loop:
@@ -140,7 +140,7 @@ class AccountTransport:
 
     def _request_from_worker(
         self, method: str, options: _RequestOptions
-    ) -> httpx.Response:
+    ) -> httpx.Response:  # Chuyển yêu cầu từ worker về event loop của phiên.
         loop = self._loop
         if self._client is None or loop is None or not loop.is_running():
             raise TransportError("account_closed")
@@ -162,7 +162,7 @@ class AccountTransport:
         *,
         graphql_batch: bool = False,
         check_auth_form: bool = False,
-    ) -> bool:
+    ) -> bool:  # Phát hiện lỗi phiên và áp dụng giới hạn gửi.
         reason, delay = response_signal(
             response, graphql_batch=graphql_batch, check_auth_form=check_auth_form
         )
@@ -174,7 +174,9 @@ class AccountTransport:
             raise TransportError(reason, retry_after=delay)
         return reason == "session_token_expired"
 
-    async def _fetch_session(self, cookies: str, actor: str) -> dict[str, Any] | None:
+    async def _fetch_session(
+        self, cookies: str, actor: str
+    ) -> dict[str, Any] | None:  # Tải phiên và đối chiếu ID tài khoản.
         client = self._require_client()
         request = _build_home_request(cookies)
         self._traffic.admit()
@@ -200,7 +202,7 @@ class AccountTransport:
         cookies: str,
         storage: EncryptedFileSessionStorage | RedisSessionStorage | None,
         expected_cookie: str | None,
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | None:  # Mở hoặc dùng lại phiên của cùng tài khoản.
         self._require_client()
         values = parse_cookie_string(cookies)
         actor = values.get("c_user", "")
@@ -232,13 +234,15 @@ class AccountTransport:
                 self._storage = storage
             return session
 
-    def _refresh_retry_after(self, now: float | None = None) -> float:
+    def _refresh_retry_after(
+        self, now: float | None = None
+    ) -> float:  # Tính thời gian chờ làm mới token, tối đa 30 giây.
         if now is None:
             now = time.monotonic()
         # Khi đồng hồ chưa nhảy, phép trừ mốc đã làm tròn có thể vượt 30 giây.
         return min(_REFRESH_INTERVAL, max(0.0, self._next_refresh - now))
 
-    async def _refresh(self, generation: int) -> None:
+    async def _refresh(self, generation: int) -> None:  # Gộp yêu cầu làm mới token.
         async with self._lock:
             self._traffic.admit()
             if generation != self._generation:
@@ -270,7 +274,7 @@ class AccountTransport:
 
     async def _request(
         self, method: str, options: _RequestOptions, *, replayed: bool = False
-    ) -> httpx.Response:
+    ) -> httpx.Response:  # Gửi HTTPS và chỉ thử lại truy vấn đọc hợp lệ.
         client = self._require_client()
         if options.proxy_overridden or not options.verify:
             raise ValueError("Cấu hình proxy/TLS thuộc AccountTransport của phiên.")
@@ -362,7 +366,9 @@ class AccountTransport:
             raise TransportError("session_token_expired", session_refreshed=True)
         return response
 
-    def _resolve_proxy(self, explicit_proxy: str | None = None) -> str | None:
+    def _resolve_proxy(
+        self, explicit_proxy: str | None = None
+    ) -> str | None:  # Từ chối proxy khác với proxy của phiên.
         if self._client is None:
             raise TransportError("account_closed")
         normalized = normalize_proxy(explicit_proxy)
@@ -370,7 +376,9 @@ class AccountTransport:
             raise ValueError("Cấu hình proxy/TLS thuộc AccountTransport của phiên.")
         return self._proxy
 
-    def _validate_session_cookies(self, cookies: object, *, message: str) -> None:
+    def _validate_session_cookies(
+        self, cookies: object, *, message: str
+    ) -> None:  # Đối chiếu c_user và xs với phiên đang mở.
         parsed: Mapping[str, Any] | None
         if isinstance(cookies, str):
             parsed = parse_cookie_string(cookies)
@@ -386,7 +394,9 @@ class AccountTransport:
         ):
             raise ValueError(message)
 
-    def _admit_mqtt_connect(self, data_fb: Mapping[str, Any]) -> str | None:
+    def _admit_mqtt_connect(
+        self, data_fb: Mapping[str, Any]
+    ) -> str | None:  # Cho MQTT kết nối cả khi tạm ngừng gửi.
         if self._client is None:
             raise TransportError("account_closed")
         self._validate_session_cookies(
@@ -398,7 +408,7 @@ class AccountTransport:
 
     def _admit_mqtt_publish(
         self, data_fb: Mapping[str, Any], *, target: object = None
-    ) -> str | None:
+    ) -> str | None:  # Kiểm tra phiên và trừ lượt gửi MQTT.
         if self._client is None:
             raise TransportError("account_closed")
         self._validate_session_cookies(
@@ -409,7 +419,9 @@ class AccountTransport:
         self._traffic.admit((key,) if key else ())
         return self._proxy
 
-    def _admit_bridge_rpc(self, method: str, params: Mapping[str, object]) -> None:
+    def _admit_bridge_rpc(
+        self, method: str, params: Mapping[str, object]
+    ) -> None:  # Áp dụng giới hạn theo loại lệnh RPC.
         if method in {"hello", "isConnected", "disconnect"}:
             return
         if method == "newClient":
@@ -426,5 +438,5 @@ class AccountTransport:
                 allow_during_cooldown=method in {"newClient", "connect", "connectE2EE"}
             )
 
-    def _require_auth(self) -> None:
+    def _require_auth(self) -> None:  # Chặn lưu lượng đến khi xác thực lại.
         self._traffic.require_auth()

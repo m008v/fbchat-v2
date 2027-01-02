@@ -12,7 +12,7 @@ from fbchat_v2._core._permissions import create_private_json_file
 from fbchat_v2._core._storage import EncryptedFileSessionStorage, SessionStorageError
 
 
-def _key_path(session_path: Path) -> Path:
+def _key_path(session_path: Path) -> Path:  # Xác định tệp khóa theo đường dẫn phiên.
     if os.name == "nt":
         config = Path(os.environ.get("LOCALAPPDATA") or Path.home())
     else:
@@ -23,7 +23,9 @@ def _key_path(session_path: Path) -> Path:
     return config / "fbchat-v2" / "keys" / f"{identity}.json"
 
 
-def open_session_storage(*, create_key: bool = False) -> EncryptedFileSessionStorage:
+def open_session_storage(
+    *, create_key: bool = False
+) -> EncryptedFileSessionStorage:  # Mở kho phiên với khóa từ môi trường hoặc tệp.
     session_path = Path(
         os.environ.get("FB_SESSION_FILE") or ".state/session.enc"
     ).resolve()
