@@ -24,6 +24,8 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
   tránh báo thời gian chờ dài hơn do sai số làm tròn.
 - Bridge E2EE dọn các lệnh RPC khi mã hóa hoặc xếp hàng thất bại. Nếu luồng
   ghi đã dừng, lệnh mới báo lỗi ngay thay vì chờ hết thời gian phản hồi.
+- `aconnect()` của sender E2EE nhận lệnh hủy đã xếp hàng ngay cả khi
+  handshake kết thúc trước khi event loop kịp chờ kết quả.
 
 ## [2.4.3] - 2026-12-28
 

@@ -230,8 +230,9 @@ async def test_cancel_async_enter_waits_for_every_handshake_phase(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("worker_already_done", [False, True])
 async def test_cancel_at_final_reply_with_saturated_default_pool(
-    mock_dataFB, offline_bridge
+    mock_dataFB, offline_bridge, monkeypatch, worker_already_done
 ):
     loop = asyncio.get_running_loop()
     loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
@@ -242,6 +243,16 @@ async def test_cancel_at_final_reply_with_saturated_default_pool(
     def cancel_before_publication(bridge, step):
         if step == "E2EE ready":
             loop.call_soon_threadsafe(task.cancel)
+
+    if worker_already_done:
+        # The executor can finish before asyncio wraps its result. Keep the
+        # cancellation queued, just as it is when a fast worker wins that race.
+        def completed_worker(action):
+            result = loop.create_future()
+            result.set_result(action())
+            return result
+
+        monkeypatch.setattr(sender_api, "run_listener_worker", completed_worker)
 
     offline_bridge.step = cancel_before_publication
     task = asyncio.create_task(sender.aconnect())
