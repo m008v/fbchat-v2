@@ -14,7 +14,7 @@ Trong trang này:
 - [Session storage](#session-storage)
 - [Chạy bot dài hạn](#chạy-bot-dài-hạn)
 
-Dùng Python 3.10 trở lên. Các lệnh cài từ PyPI dùng `fbchat-v2` 2.4.3.
+Dùng Python 3.10 trở lên. Các lệnh cài từ PyPI dùng `fbchat-v2` 2.4.4.
 Để chạy từ mã nguồn, làm theo mục [Làm việc với source](#làm-việc-với-source) và build Go bridge từ cùng checkout.
 Đây là API Facebook không chính thức; endpoint, token HTML, GraphQL `doc_id`,
 payload MQTT và protocol E2EE có thể đổi mà không báo trước.
@@ -27,7 +27,7 @@ nhạy cảm. Không đưa chúng vào issue, log, dữ liệu test hoặc commi
 Cài CLI và Go bridge trước khi tạo bot.
 
 ```bash
-python -m pip install "fbchat-v2[encrypted-storage]==2.4.3"
+python -m pip install "fbchat-v2[encrypted-storage]==2.4.4"
 fbchat bridge install
 fbchat init my-bot
 cd my-bot
@@ -77,7 +77,7 @@ trả lời `/ping` trong đúng hội thoại đó.
 ## Cài package và kiểm tra session
 
 ```bash
-python -m pip install "fbchat-v2==2.4.3"
+python -m pip install "fbchat-v2==2.4.4"
 ```
 
 Đặt cookie vào biến môi trường `FB_COOKIES` trên máy của bạn. Trong PowerShell:

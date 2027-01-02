@@ -9,6 +9,16 @@ phiên bản tuân theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [2.4.4] - 2027-01-03
+
+### Changed
+
+- Tách phần đọc sự kiện và ngữ cảnh của handler khỏi `BotRouter`. Các
+  đường dẫn import hiện có vẫn dùng được.
+- Tách phần khởi động bridge, theo dõi RPC và xử lý trạng thái E2EE.
+  Phần đọc tin MQTT chuyển sang module riêng. `get_message()` và
+  `get_message_blocking()` vẫn dùng chung một hàng đợi.
+
 ### Fixed
 
 - `listThemes()` và `checkNote()` trả lỗi nếu Facebook báo lỗi kèm dữ liệu
@@ -1018,7 +1028,8 @@ và phát hành các file tĩnh từ nhánh `main`.
 
 ---
 
-[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.3...HEAD
+[Unreleased]: https://github.com/m008v/fbchat-v2/compare/v2.4.4...HEAD
+[2.4.4]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.4
 [2.4.3]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.3
 [2.4.2]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.2
 [2.4.1]: https://github.com/m008v/fbchat-v2/releases/tag/v2.4.1
